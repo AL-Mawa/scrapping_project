@@ -697,10 +697,37 @@ export function LeadMarketApp({
               <span className="lm-eyebrow">
                 <Sparkles size={14} /> A smarter way to build your pipeline
               </span>
-              <h1>
-                Better business
-                <br />
-                starts with <span>better data.</span>
+              <h1 className="lm-hero-headline">
+                <span className="lm-headline-line">
+                  <span className="lm-headline-word" style={{ animationDelay: "0.02s" }}>
+                    Better
+                  </span>{" "}
+                  <span className="lm-headline-word" style={{ animationDelay: "0.08s" }}>
+                    business
+                  </span>
+                </span>{" "}
+                <span className="lm-headline-line">
+                  <span className="lm-headline-word" style={{ animationDelay: "0.15s" }}>
+                    starts
+                  </span>{" "}
+                  <span className="lm-headline-word" style={{ animationDelay: "0.21s" }}>
+                    with
+                  </span>{" "}
+                  <span className="lm-headline-accent">
+                    <span
+                      className="lm-headline-word lm-headline-accent-word"
+                      style={{ "--lm-word-delay": "0.27s" } as React.CSSProperties}
+                    >
+                      better
+                    </span>{" "}
+                    <span
+                      className="lm-headline-word lm-headline-accent-word"
+                      style={{ "--lm-word-delay": "0.33s" } as React.CSSProperties}
+                    >
+                      data.
+                    </span>
+                  </span>
+                </span>
               </h1>
               <p>
                 Find curated business databases built for teams that want to reach the right

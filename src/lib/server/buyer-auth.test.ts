@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "mongodb";
 import { POST as login } from "../../../app/api/auth/login/route";
+import { POST as signup } from "../../../app/api/auth/signup/route";
 import { GET as getSession } from "../../../app/api/auth/session/route";
 import { DELETE as logout } from "../../../app/api/auth/session/route";
 import { GET as getProtectedWorkspace } from "../../../app/api/customer/workspace/route";
@@ -16,6 +17,7 @@ vi.mock("@/lib/server/mongodb", () => mongoMocks);
 
 const users = {
   findOne: vi.fn(),
+  insertOne: vi.fn(),
 };
 const authSessions = {
   findOne: vi.fn(),
@@ -152,5 +154,103 @@ describe("MongoDB buyer authentication", () => {
     expect(response.status).toBe(200);
     expect(authSessions.deleteOne).toHaveBeenCalledOnce();
     expect(response.headers.get("set-cookie")).toContain("Expires=Thu, 01 Jan 1970");
+  });
+
+  it("creates a verified user directly in MongoDB when SMTP settings are not configured", async () => {
+    const emailVars = [
+      "SMTP_HOST",
+      "SMTP_PORT",
+      "SMTP_USER",
+      "SMTP_PASSWORD",
+      "SMTP_FROM",
+      "APP_BASE_URL",
+    ] as const;
+    const saved = Object.fromEntries(emailVars.map((name) => [name, process.env[name]]));
+    for (const name of emailVars) delete process.env[name];
+
+    try {
+      users.findOne.mockResolvedValue(null);
+      users.insertOne.mockResolvedValue({ acknowledged: true });
+
+      const response = await signup(
+        new Request("https://leadmarket.example/api/auth/signup", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Real-IP": "192.0.2.20",
+          },
+          body: JSON.stringify({
+            email: "NewBuyer@example.com",
+            password: "Correct horse battery staple 9",
+            fullName: "New Buyer",
+            companyName: "Example Co",
+          }),
+        }),
+      );
+      const body = await response.json();
+
+      expect(response.status).toBe(201);
+      expect(body.message).toBe("Account created. You can now sign in.");
+      expect(users.insertOne).toHaveBeenCalledWith(
+        expect.objectContaining({
+          email: "NewBuyer@example.com",
+          emailNormalized: "newbuyer@example.com",
+          fullName: "New Buyer",
+          companyName: "Example Co",
+          emailVerified: true,
+          mustResetPassword: false,
+        }),
+      );
+    } finally {
+      for (const name of emailVars) {
+        if (saved[name] === undefined) delete process.env[name];
+        else process.env[name] = saved[name];
+      }
+    }
+  });
+
+  it("rejects duplicate unverified email on signup when SMTP settings are not configured", async () => {
+    const emailVars = [
+      "SMTP_HOST",
+      "SMTP_PORT",
+      "SMTP_USER",
+      "SMTP_PASSWORD",
+      "SMTP_FROM",
+      "APP_BASE_URL",
+    ] as const;
+    const saved = Object.fromEntries(emailVars.map((name) => [name, process.env[name]]));
+    for (const name of emailVars) delete process.env[name];
+
+    try {
+      users.findOne.mockResolvedValue({
+        _id: "buyer-existing",
+        email: "existing@example.com",
+        emailNormalized: "existing@example.com",
+        emailVerified: false,
+      });
+
+      const response = await signup(
+        new Request("https://leadmarket.example/api/auth/signup", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Real-IP": "192.0.2.21",
+          },
+          body: JSON.stringify({
+            email: "existing@example.com",
+            password: "Correct horse battery staple 9",
+            fullName: "Existing Buyer",
+          }),
+        }),
+      );
+
+      expect(response.status).toBe(409);
+      expect(users.insertOne).not.toHaveBeenCalled();
+    } finally {
+      for (const name of emailVars) {
+        if (saved[name] === undefined) delete process.env[name];
+        else process.env[name] = saved[name];
+      }
+    }
   });
 });

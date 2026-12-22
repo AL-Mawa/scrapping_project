@@ -9,7 +9,11 @@ import {
   validatePassword,
 } from "@/lib/server/buyer-auth";
 import { checkAuthRateLimit } from "@/lib/server/auth-rate-limit";
-import { assertEmailDeliveryConfigured, sendEmailVerification } from "@/lib/server/email";
+import {
+  assertEmailDeliveryConfigured,
+  hasEmailDeliverySettings,
+  sendEmailVerification,
+} from "@/lib/server/email";
 import { ensureIdentityIndexes, getMongoDb } from "@/lib/server/mongodb";
 
 export async function POST(request: Request) {
@@ -42,18 +46,21 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Profile details are too long." }, { status: 400 });
     }
 
-    try {
-      assertEmailDeliveryConfigured();
-    } catch (error) {
-      return NextResponse.json(
-        {
-          error:
-            error instanceof Error
-              ? error.message
-              : "Email delivery is not configured. Check the server email settings.",
-        },
-        { status: 503, headers: { "Cache-Control": "no-store" } },
-      );
+    const emailEnabled = hasEmailDeliverySettings();
+    if (emailEnabled) {
+      try {
+        assertEmailDeliveryConfigured();
+      } catch (error) {
+        return NextResponse.json(
+          {
+            error:
+              error instanceof Error
+                ? error.message
+                : "Email delivery is not configured. Check the server email settings.",
+          },
+          { status: 503, headers: { "Cache-Control": "no-store" } },
+        );
+      }
     }
     const db = await getMongoDb();
     await ensureIdentityIndexes(db);
@@ -65,7 +72,7 @@ export async function POST(request: Request) {
         { status: 409 },
       );
     }
-    if (user?.["emailVerified"]) {
+    if (user?.["emailVerified"] || (!emailEnabled && user)) {
       return NextResponse.json(
         { error: "This email is already registered. Sign in or reset your password." },
         { status: 409 },
@@ -82,12 +89,19 @@ export async function POST(request: Request) {
         passwordHash,
         fullName,
         companyName,
-        emailVerified: false,
+        emailVerified: !emailEnabled,
         mustResetPassword: false,
         createdAt: new Date(),
         updatedAt: new Date(),
       };
       await db.collection<BuyerUserDocument>("users").insertOne(user);
+    }
+
+    if (!emailEnabled) {
+      return NextResponse.json(
+        { message: "Account created. You can now sign in." },
+        { status: 201, headers: { "Cache-Control": "no-store" } },
+      );
     }
 
     const { token, tokenHash } = createOpaqueToken();

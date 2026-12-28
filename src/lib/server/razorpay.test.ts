@@ -3,7 +3,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
-import { getRazorpayKeyId, verifyRazorpaySignature } from "./razorpay";
+import {
+  createDummyPaymentPayload,
+  createRazorpayOrder,
+  getRazorpayKeyId,
+  getRazorpayPayment,
+  isRazorpayDummyMode,
+  verifyRazorpaySignature,
+} from "./razorpay";
 
 describe("Razorpay server configuration and signature verification", () => {
   afterEach(() => {
@@ -29,6 +36,33 @@ describe("Razorpay server configuration and signature verification", () => {
 
     expect(() => getRazorpayKeyId()).toThrow(
       "Only Razorpay test-mode keys are accepted by this application.",
+    );
+  });
+
+  it("supports signed dummy orders in development mode", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("RAZORPAY_DUMMY_MODE", "true");
+
+    expect(isRazorpayDummyMode()).toBe(true);
+    const order = await createRazorpayOrder(50000, "lm_test");
+    expect(order.id).toMatch(/^order_dummy_/);
+    const dummyPayment = createDummyPaymentPayload(order.id);
+    expect(verifyRazorpaySignature(order.id, dummyPayment.paymentId, dummyPayment.signature)).toBe(
+      true,
+    );
+    const payment = await getRazorpayPayment(dummyPayment.paymentId, {
+      orderId: order.id,
+      amountPaise: 50000,
+    });
+    expect(payment.status).toBe("captured");
+  });
+
+  it("rejects dummy mode in production", () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("RAZORPAY_DUMMY_MODE", "true");
+
+    expect(() => isRazorpayDummyMode()).toThrow(
+      "RAZORPAY_DUMMY_MODE is only allowed in development.",
     );
   });
 });

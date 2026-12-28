@@ -21,5 +21,16 @@ export async function assertPurchasePayment(
     type: "purchase",
     amountPaise,
   });
-  if (!transaction) throw new ApiError("Payment for this database could not be verified.", 403);
+  if (transaction) return;
+
+  const razorpayOrder = await db.collection<MongoStringIdDocument>("orders").findOne({
+    user_id: userId,
+    purchase_id: purchase["_id"],
+    payment_mode: "razorpay",
+    payment_status: "paid",
+    amount_paise: amountPaise,
+  });
+  if (!razorpayOrder) {
+    throw new ApiError("Payment for this database could not be verified.", 403);
+  }
 }

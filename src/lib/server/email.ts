@@ -12,16 +12,21 @@ type MailSettings = {
   baseUrl: string;
 };
 
+const REQUIRED_EMAIL_ENV_VARS = [
+  "SMTP_HOST",
+  "SMTP_PORT",
+  "SMTP_USER",
+  "SMTP_PASSWORD",
+  "SMTP_FROM",
+  "APP_BASE_URL",
+] as const;
+
+export function hasEmailDeliverySettings() {
+  return REQUIRED_EMAIL_ENV_VARS.some((name) => Boolean(process.env[name]));
+}
+
 function getMailSettings(): MailSettings {
-  const required = [
-    "SMTP_HOST",
-    "SMTP_PORT",
-    "SMTP_USER",
-    "SMTP_PASSWORD",
-    "SMTP_FROM",
-    "APP_BASE_URL",
-  ];
-  const missing = required.filter((name) => !process.env[name]);
+  const missing = REQUIRED_EMAIL_ENV_VARS.filter((name) => !process.env[name]);
   if (missing.length > 0) {
     throw new Error(`Email delivery is not configured. Set: ${missing.join(", ")}.`);
   }

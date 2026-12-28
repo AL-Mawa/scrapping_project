@@ -1,6 +1,6 @@
 import "server-only";
 
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 
 import { ApiError } from "@/lib/server/auth";
 
@@ -18,7 +18,24 @@ type RazorpayPayment = {
   status: string;
 };
 
+export function isRazorpayDummyMode() {
+  if (process.env["RAZORPAY_DUMMY_MODE"] !== "true") return false;
+  if (process.env.NODE_ENV !== "development") {
+    throw new ApiError("RAZORPAY_DUMMY_MODE is only allowed in development.", 503);
+  }
+  return true;
+}
+
 function razorpayConfig() {
+  if (isRazorpayDummyMode()) {
+    return {
+      keyId: process.env["RAZORPAY_KEY_ID"] || "rzp_test_dummy_local",
+      keySecret:
+        process.env["RAZORPAY_KEY_SECRET"] ||
+        process.env["ADMIN_SESSION_SECRET"] ||
+        "leadmarket-local-dev-razorpay-dummy-secret",
+    };
+  }
   const keyId = process.env["RAZORPAY_KEY_ID"];
   const keySecret = process.env["RAZORPAY_KEY_SECRET"];
   if (!keyId || !keySecret) {
@@ -54,7 +71,26 @@ export function getRazorpayKeyId() {
   return razorpayConfig().keyId;
 }
 
-export function createRazorpayOrder(amountPaise: number, receipt: string) {
+export function createDummyPaymentPayload(orderId: string) {
+  if (!isRazorpayDummyMode()) {
+    throw new ApiError("Dummy Razorpay payments are disabled.", 403);
+  }
+  const { keySecret } = razorpayConfig();
+  const paymentId = `pay_dummy_${randomUUID().replace(/-/g, "").slice(0, 14)}`;
+  const signature = createHmac("sha256", keySecret)
+    .update(`${orderId}|${paymentId}`)
+    .digest("hex");
+  return { paymentId, signature };
+}
+
+export function createRazorpayOrder(amountPaise: number, receipt: string): Promise<RazorpayOrder> {
+  if (isRazorpayDummyMode()) {
+    return Promise.resolve({
+      id: `order_dummy_${randomUUID().replace(/-/g, "").slice(0, 14)}`,
+      amount: amountPaise,
+      currency: "INR",
+    });
+  }
   return razorpayRequest<RazorpayOrder>("orders", {
     method: "POST",
     body: JSON.stringify({ amount: amountPaise, currency: "INR", receipt }),
@@ -69,7 +105,22 @@ export function verifyRazorpaySignature(orderId: string, paymentId: string, sign
   return supplied.length === expected.length && timingSafeEqual(supplied, expected);
 }
 
-export async function getRazorpayPayment(paymentId: string) {
+export async function getRazorpayPayment(
+  paymentId: string,
+  expected?: { orderId: string; amountPaise: number },
+) {
+  if (isRazorpayDummyMode() && paymentId.startsWith("pay_dummy_")) {
+    if (!expected) {
+      throw new ApiError("Dummy payment verification context is missing.", 400);
+    }
+    return {
+      id: paymentId,
+      order_id: expected.orderId,
+      amount: expected.amountPaise,
+      currency: "INR",
+      status: "captured",
+    } satisfies RazorpayPayment;
+  }
   return razorpayRequest<RazorpayPayment>(`payments/${encodeURIComponent(paymentId)}`);
 }
 

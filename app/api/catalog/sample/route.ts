@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { ApiError, apiErrorResponse } from "@/lib/server/auth";
+import { ApiError, apiErrorResponse, getBuyerOrAdminSession } from "@/lib/server/auth";
 import { getProductById, getProductFile } from "@/lib/server/catalog";
 import { findStoredProductFile } from "@/lib/server/file-storage";
 
@@ -7,6 +7,7 @@ export const runtime = "nodejs";
 
 export async function GET(request: Request) {
   try {
+    await getBuyerOrAdminSession(request);
     const productId = new URL(request.url).searchParams.get("productId");
     if (!productId) throw new ApiError("A product ID is required.", 400);
 

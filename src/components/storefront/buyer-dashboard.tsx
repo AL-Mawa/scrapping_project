@@ -10,11 +10,14 @@ import {
   CircleCheck,
   Clock3,
   Database,
+  FileText,
   History,
   Search,
+  Star,
   WalletCards,
   X,
 } from "lucide-react";
+import type { MyReviewSummary } from "@/lib/reviews";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -227,12 +230,360 @@ function NotificationCenter({
   );
 }
 
+function escapeHtml(value: string) {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function openPrintableReceipt(purchase: WorkspacePurchase, buyer?: BuyerSession["user"]) {
+  const win = window.open("", "_blank", "width=760,height=860");
+  if (!win) {
+    window.alert("Allow pop-ups to open your printable receipt.");
+    return;
+  }
+  const amount = money(purchase.amountPaise);
+  const dateStr = formatDate(purchase.createdAt);
+  const buyerName = buyer?.user_metadata.full_name || "LeadMarket Customer";
+  const buyerEmail = buyer?.email || "";
+  const company = buyer?.user_metadata.company_name || "";
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Receipt - ${escapeHtml(purchase.id.slice(0, 8))}</title>
+<style>
+  body { font-family: Inter, system-ui, -apple-system, sans-serif; color: #0f172a; margin: 0; padding: 40px; background: #f8fafc; }
+  .sheet { max-width: 640px; margin: 0 auto; background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 36px; }
+  .head { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 1px solid #e2e8f0; padding-bottom: 20px; margin-bottom: 24px; }
+  .brand { font-size: 22px; font-weight: 800; color: #16304c; letter-spacing: -0.02em; }
+  .brand small { display: block; font-size: 10px; font-weight: 700; letter-spacing: 0.14em; color: #16a34a; margin-top: 2px; }
+  .meta { text-align: right; font-size: 12px; color: #64748b; line-height: 1.6; }
+  .paid { display: inline-block; margin-top: 6px; padding: 3px 10px; border-radius: 999px; background: #ecfdf5; color: #15803d; font-weight: 700; font-size: 11px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-bottom: 26px; font-size: 13px; }
+  .label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: #64748b; margin-bottom: 4px; }
+  table { width: 100%; border-collapse: collapse; margin-bottom: 24px; font-size: 13.5px; }
+  th { text-align: left; padding: 10px 0; border-bottom: 2px solid #e2e8f0; font-size: 11px; text-transform: uppercase; color: #64748b; }
+  td { padding: 14px 0; border-bottom: 1px solid #f1f5f9; }
+  .right { text-align: right; }
+  .total { display: flex; justify-content: space-between; align-items: center; padding: 16px 18px; background: #f8fafc; border-radius: 10px; font-size: 16px; font-weight: 800; }
+  .foot { margin-top: 28px; font-size: 11.5px; color: #64748b; text-align: center; }
+  .print-btn { display: inline-block; margin: 20px auto 0; padding: 10px 20px; border: 0; border-radius: 8px; background: #16a34a; color: #fff; font-weight: 700; cursor: pointer; }
+  @media print { body { background: #fff; padding: 0; } .sheet { border: 0; } .print-btn { display: none; } }
+</style>
+</head>
+<body>
+  <div class="sheet">
+    <div class="head">
+      <div class="brand">leadmarket<small>BUSINESS DATA, BETTER DECISIONS</small></div>
+      <div class="meta">
+        <div><strong>PAYMENT RECEIPT</strong></div>
+        <div>Order ID: ${escapeHtml(purchase.id.slice(0, 8))}</div>
+        <div>Date: ${escapeHtml(dateStr)}</div>
+        <span class="paid">PAID</span>
+      </div>
+    </div>
+    <div class="grid">
+      <div>
+        <div class="label">Billed To</div>
+        <div><strong>${escapeHtml(buyerName)}</strong></div>
+        ${company ? `<div>${escapeHtml(company)}</div>` : ""}
+        ${buyerEmail ? `<div>${escapeHtml(buyerEmail)}</div>` : ""}
+      </div>
+      <div>
+        <div class="label">Issued By</div>
+        <div><strong>LeadMarket</strong></div>
+        <div>hello@leadmarket.in</div>
+        <div>Digital B2B Database Marketplace</div>
+      </div>
+    </div>
+    <table>
+      <thead>
+        <tr><th>Description</th><th>Coverage</th><th class="right">Amount</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>${escapeHtml(purchase.productName)}</strong><br /><span style="color:#64748b;font-size:12px;">${escapeHtml(purchase.categoryName || "Business database")}</span></td>
+          <td>${escapeHtml(purchase.location || "India")}</td>
+          <td class="right"><strong>${escapeHtml(amount)}</strong></td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="total"><span>Total Paid (INR)</span><span>${escapeHtml(amount)}</span></div>
+    <div class="foot">
+      This is a computer-generated payment receipt for your LeadMarket digital purchase.<br/>
+      <button class="print-btn" onclick="window.print()">Print / Save as PDF</button>
+    </div>
+  </div>
+</body>
+</html>`;
+  win.document.open();
+  win.document.write(html);
+  win.document.close();
+}
+
+const ratingLabels = ["Poor", "Fair", "Good", "Very good", "Excellent"] as const;
+
+function ReviewDialog({
+  purchase,
+  existingReview,
+  buyer,
+  onSave,
+  onDelete,
+}: {
+  purchase: WorkspacePurchase;
+  existingReview: MyReviewSummary | undefined;
+  buyer?: BuyerSession["user"] | undefined;
+  onSave: (payload: {
+    productId: string;
+    rating: number;
+    quote: string;
+    role: string;
+    company: string;
+    city: string;
+  }) => Promise<void>;
+  onDelete: (productId: string) => Promise<void>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [rating, setRating] = useState(existingReview?.rating ?? 5);
+  const [hoveredRating, setHoveredRating] = useState(0);
+  const [quote, setQuote] = useState(existingReview?.quote ?? "");
+  const [role, setRole] = useState(existingReview?.role ?? "");
+  const [company, setCompany] = useState(
+    existingReview?.company ?? buyer?.user_metadata.company_name ?? "",
+  );
+  const [city, setCity] = useState(existingReview?.city ?? "");
+  const [submitting, setSubmitting] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [error, setError] = useState("");
+  const [savedMsg, setSavedMsg] = useState("");
+
+  useEffect(() => {
+    if (!open) return;
+    setRating(existingReview?.rating ?? 5);
+    setQuote(existingReview?.quote ?? "");
+    setRole(existingReview?.role ?? "");
+    setCompany(existingReview?.company ?? buyer?.user_metadata.company_name ?? "");
+    setCity(existingReview?.city ?? "");
+    setError("");
+    setSavedMsg("");
+  }, [open, existingReview, buyer]);
+
+  const activeStar = hoveredRating || rating;
+
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setError("");
+    setSavedMsg("");
+    if (quote.trim().length < 10) {
+      setError("Write at least 10 characters about your experience.");
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await onSave({
+        productId: purchase.productId,
+        rating,
+        quote: quote.trim(),
+        role: role.trim(),
+        company: company.trim(),
+        city: city.trim(),
+      });
+      setSavedMsg("Thank you! Your verified review is now live on the Home page.");
+      setTimeout(() => setOpen(false), 900);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not save your review.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleDelete = async () => {
+    setError("");
+    setDeleting(true);
+    try {
+      await onDelete(purchase.productId);
+      setOpen(false);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not delete your review.");
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  return (
+    <>
+      <Button
+        variant="outline"
+        size="sm"
+        className={`lm-purchase-review-btn${existingReview ? " has-review" : ""}`}
+        onClick={() => setOpen(true)}
+      >
+        <Star
+          size={15}
+          fill={existingReview ? "currentColor" : "none"}
+          className={existingReview ? "lm-review-btn-star-filled" : undefined}
+        />
+        {existingReview ? `${existingReview.rating}/5 · Edit review` : "Write review"}
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="lm-dialog lm-review-dialog">
+          <DialogHeader className="lm-dialog-heading">
+            <span className="lm-kicker">VERIFIED BUYER REVIEW</span>
+            <DialogTitle>
+              {existingReview ? "Update your review" : "Rate this database"}
+            </DialogTitle>
+            <DialogDescription>{purchase.productName}</DialogDescription>
+          </DialogHeader>
+          <form className="lm-review-form" onSubmit={(e) => void handleSubmit(e)}>
+            <div className="lm-review-picker-group">
+              <span className="lm-review-field-label">Your rating</span>
+              <div className="lm-review-star-picker" role="radiogroup" aria-label="Star rating">
+                {[1, 2, 3, 4, 5].map((value) => (
+                  <button
+                    key={value}
+                    type="button"
+                    role="radio"
+                    aria-checked={rating === value}
+                    aria-label={`${value} star${value > 1 ? "s" : ""}`}
+                    className={`lm-review-star-btn${value <= activeStar ? " is-active" : ""}`}
+                    onMouseEnter={() => setHoveredRating(value)}
+                    onMouseLeave={() => setHoveredRating(0)}
+                    onClick={() => setRating(value)}
+                  >
+                    <Star
+                      size={26}
+                      fill={value <= activeStar ? "currentColor" : "none"}
+                      strokeWidth={1.7}
+                    />
+                  </button>
+                ))}
+                <span className="lm-review-rating-text">
+                  {activeStar}/5 · {ratingLabels[activeStar - 1]}
+                </span>
+              </div>
+            </div>
+
+            <label className="lm-review-field">
+              <span className="lm-review-field-label-row">
+                <span>Your review</span>
+                <small>{quote.length}/600</small>
+              </span>
+              <textarea
+                rows={4}
+                maxLength={600}
+                required
+                placeholder="Share how accurate the columns were, how fast checkout was, or how it helped your team…"
+                value={quote}
+                onChange={(e) => setQuote(e.target.value)}
+              />
+            </label>
+
+            <div className="lm-review-meta-grid">
+              <label className="lm-review-field">
+                <span>Role (optional)</span>
+                <input
+                  type="text"
+                  maxLength={80}
+                  placeholder="e.g. Sales Manager"
+                  value={role}
+                  onChange={(e) => setRole(e.target.value)}
+                />
+              </label>
+              <label className="lm-review-field">
+                <span>Company (optional)</span>
+                <input
+                  type="text"
+                  maxLength={100}
+                  placeholder="e.g. Acme Exports"
+                  value={company}
+                  onChange={(e) => setCompany(e.target.value)}
+                />
+              </label>
+              <label className="lm-review-field lm-review-city-field">
+                <span>City (optional)</span>
+                <input
+                  type="text"
+                  maxLength={80}
+                  placeholder="e.g. Mumbai"
+                  value={city}
+                  onChange={(e) => setCity(e.target.value)}
+                />
+              </label>
+            </div>
+
+            {error && <p className="lm-form-error">{error}</p>}
+            {savedMsg && <p className="lm-form-success">{savedMsg}</p>}
+
+            <div className="lm-review-dialog-actions">
+              {existingReview ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={deleting || submitting}
+                  onClick={() => void handleDelete()}
+                  className="lm-review-delete-btn"
+                >
+                  {deleting ? "Removing…" : "Remove review"}
+                </Button>
+              ) : (
+                <span />
+              )}
+              <div className="lm-review-dialog-right">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setOpen(false)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  size="sm"
+                  className="lm-primary-button"
+                  disabled={submitting || deleting}
+                >
+                  {submitting
+                    ? "Saving…"
+                    : existingReview
+                      ? "Save changes"
+                      : "Publish review"}
+                </Button>
+              </div>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
 function PurchaseCard({
   purchase,
+  buyer,
+  existingReview,
+  onSaveReview,
+  onDeleteReview,
   onUpdate,
   onDownload,
 }: {
   purchase: WorkspacePurchase;
+  buyer?: BuyerSession["user"] | undefined;
+  existingReview: MyReviewSummary | undefined;
+  onSaveReview: (payload: {
+    productId: string;
+    rating: number;
+    quote: string;
+    role: string;
+    company: string;
+    city: string;
+  }) => Promise<void>;
+  onDeleteReview: (productId: string) => Promise<void>;
   onUpdate: (
     id: string,
     patch: { status?: WorkspaceStatus; notes?: string; reviewAt?: string },
@@ -282,6 +633,20 @@ function PurchaseCard({
         </div>
         <div className="lm-dashboard-purchase-actions">
           <span className="lm-demo-pill">Purchased</span>
+          <ReviewDialog
+            purchase={purchase}
+            existingReview={existingReview}
+            buyer={buyer}
+            onSave={onSaveReview}
+            onDelete={onDeleteReview}
+          />
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => openPrintableReceipt(purchase, buyer)}
+          >
+            <FileText size={15} /> Receipt
+          </Button>
           <Button variant="outline" size="sm" onClick={() => void onDownload(purchase.id)}>
             <ArrowDownToLine size={15} /> Download database
           </Button>
@@ -380,6 +745,7 @@ export function BuyerDashboard({
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
   const [sortOrder, setSortOrder] = useState<"newest" | "reminder">("newest");
+  const [myReviews, setMyReviews] = useState<Record<string, MyReviewSummary>>({});
 
   const request = useCallback(async <T,>(path: string, init?: RequestInit): Promise<T> => {
     const response = await fetch(path, {
@@ -400,8 +766,18 @@ export function BuyerDashboard({
     setError("");
     setWorkspace(null);
     try {
-      const data = await request<CustomerWorkspace>("/api/customer/workspace");
+      const [data, reviewsData] = await Promise.all([
+        request<CustomerWorkspace>("/api/customer/workspace"),
+        request<{ myReviews?: MyReviewSummary[] }>("/api/reviews").catch(() => ({
+          myReviews: [] as MyReviewSummary[],
+        })),
+      ]);
       setWorkspace(data);
+      const nextMap: Record<string, MyReviewSummary> = {};
+      for (const item of reviewsData.myReviews ?? []) {
+        nextMap[item.productId] = item;
+      }
+      setMyReviews(nextMap);
     } catch (reason) {
       setWorkspace(null);
       setError(reason instanceof Error ? reason.message : "Could not load your workspace.");
@@ -502,10 +878,37 @@ export function BuyerDashboard({
         amountPaise: number;
         currency: "INR";
         email: string;
+        dummyMode?: boolean;
+        dummyPayment?: { paymentId: string; signature: string };
       }>("/api/customer/topups", {
         method: "POST",
         body: JSON.stringify({ amountPaise: rupees * 100 }),
       });
+      if (order.dummyMode && order.dummyPayment) {
+        const confirmed = window.confirm(
+          `Razorpay dummy test mode: Simulate a ₹${rupees.toLocaleString("en-IN")} payment now?`,
+        );
+        if (!confirmed) {
+          setTopupAmount(null);
+          await refreshWorkspace();
+          return;
+        }
+        await request("/api/customer/topups", {
+          method: "PATCH",
+          body: JSON.stringify({
+            topupId: order.topupId,
+            orderId: order.orderId,
+            paymentId: order.dummyPayment.paymentId,
+            signature: order.dummyPayment.signature,
+          }),
+        });
+        setMessage(
+          "Dummy test payment verified. Wallet funds will be added after administrator approval.",
+        );
+        await refreshWorkspace();
+        setTopupAmount(null);
+        return;
+      }
       await loadRazorpayCheckout();
       if (!window.Razorpay) {
         throw new Error("Razorpay Checkout did not initialize. Please try again.");
@@ -554,6 +957,40 @@ export function BuyerDashboard({
       setTopupAmount(null);
     }
   };
+
+  const saveReview = useCallback(
+    async (payload: {
+      productId: string;
+      rating: number;
+      quote: string;
+      role: string;
+      company: string;
+      city: string;
+    }) => {
+      const result = await request<{ myReview: MyReviewSummary }>("/api/reviews", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      setMyReviews((prev) => ({ ...prev, [result.myReview.productId]: result.myReview }));
+      setMessage("Your verified buyer review is saved and visible on the Home page.");
+    },
+    [request],
+  );
+
+  const deleteReview = useCallback(
+    async (productId: string) => {
+      await request<{ ok: boolean }>(`/api/reviews?productId=${encodeURIComponent(productId)}`, {
+        method: "DELETE",
+      });
+      setMyReviews((prev) => {
+        const next = { ...prev };
+        delete next[productId];
+        return next;
+      });
+      setMessage("Your review has been removed.");
+    },
+    [request],
+  );
 
   const downloadPurchase = async (purchaseId: string) => {
     setError("");
@@ -754,6 +1191,10 @@ export function BuyerDashboard({
                 <PurchaseCard
                   key={purchase.id}
                   purchase={purchase}
+                  buyer={session?.user}
+                  existingReview={myReviews[purchase.productId]}
+                  onSaveReview={saveReview}
+                  onDeleteReview={deleteReview}
                   onUpdate={updatePurchase}
                   onDownload={downloadPurchase}
                 />

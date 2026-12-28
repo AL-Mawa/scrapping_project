@@ -171,6 +171,7 @@ describe("MongoDB buyer authentication", () => {
     try {
       users.findOne.mockResolvedValue(null);
       users.insertOne.mockResolvedValue({ acknowledged: true });
+      authSessions.insertOne.mockResolvedValue({ acknowledged: true });
 
       const response = await signup(
         new Request("https://leadmarket.example/api/auth/signup", {
@@ -190,7 +191,9 @@ describe("MongoDB buyer authentication", () => {
       const body = await response.json();
 
       expect(response.status).toBe(201);
-      expect(body.message).toBe("Account created. You can now sign in.");
+      expect(body.autoSignedIn).toBe(true);
+      expect(body.message).toBe("Account created! You're now signed in.");
+      expect(response.headers.get("set-cookie")).toContain("leadmarket_buyer_session=");
       expect(users.insertOne).toHaveBeenCalledWith(
         expect.objectContaining({
           email: "NewBuyer@example.com",

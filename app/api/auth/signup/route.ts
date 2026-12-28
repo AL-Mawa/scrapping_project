@@ -1,11 +1,14 @@
 import { NextResponse } from "next/server";
 import {
   type BuyerUserDocument,
+  createBuyerSession,
   createOpaqueToken,
   hashPassword,
   isValidEmail,
   normalizeEmail,
   type OneTimeTokenDocument,
+  setBuyerSessionCookie,
+  toBuyerSessionUser,
   validatePassword,
 } from "@/lib/server/buyer-auth";
 import { checkAuthRateLimit } from "@/lib/server/auth-rate-limit";
@@ -98,10 +101,17 @@ export async function POST(request: Request) {
     }
 
     if (!emailEnabled) {
-      return NextResponse.json(
-        { message: "Account created. You can now sign in." },
+      const buyerSession = await createBuyerSession(String(user._id));
+      const response = NextResponse.json(
+        {
+          message: "Account created! You're now signed in.",
+          user: toBuyerSessionUser(user),
+          autoSignedIn: true,
+        },
         { status: 201, headers: { "Cache-Control": "no-store" } },
       );
+      setBuyerSessionCookie(response, buyerSession.token, buyerSession.expiresAt);
+      return response;
     }
 
     const { token, tokenHash } = createOpaqueToken();

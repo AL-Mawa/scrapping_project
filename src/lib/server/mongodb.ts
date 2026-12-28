@@ -14,6 +14,9 @@ const globalForMongo = globalThis as typeof globalThis & {
   leadMarketIdentityIndexPromise: Promise<void> | undefined;
   leadMarketCatalogIndexPromise: Promise<void> | undefined;
   leadMarketAdminSessionIndexPromise: Promise<void> | undefined;
+  leadMarketSampleRequestIndexPromise: Promise<void> | undefined;
+  leadMarketContactMessageIndexPromise: Promise<void> | undefined;
+  leadMarketReviewIndexPromise: Promise<void> | undefined;
 };
 
 export class ServerConfigurationError extends Error {
@@ -107,6 +110,52 @@ export async function ensureAdminSessionIndexes(db: Db) {
       });
   }
   await globalForMongo.leadMarketAdminSessionIndexPromise;
+}
+
+export async function ensureSampleRequestIndexes(db: Db) {
+  if (!globalForMongo.leadMarketSampleRequestIndexPromise) {
+    globalForMongo.leadMarketSampleRequestIndexPromise = Promise.all([
+      db.collection("sample_requests").createIndex({ createdAt: -1 }),
+      db.collection("sample_requests").createIndex({ status: 1, createdAt: -1 }),
+      db.collection("sample_requests").createIndex({ emailNormalized: 1, createdAt: -1 }),
+    ])
+      .then(() => undefined)
+      .catch((error: unknown) => {
+        globalForMongo.leadMarketSampleRequestIndexPromise = undefined;
+        throw error;
+      });
+  }
+  await globalForMongo.leadMarketSampleRequestIndexPromise;
+}
+
+export async function ensureContactMessageIndexes(db: Db) {
+  if (!globalForMongo.leadMarketContactMessageIndexPromise) {
+    globalForMongo.leadMarketContactMessageIndexPromise = Promise.all([
+      db.collection("contact_messages").createIndex({ createdAt: -1 }),
+      db.collection("contact_messages").createIndex({ status: 1, createdAt: -1 }),
+    ])
+      .then(() => undefined)
+      .catch((error: unknown) => {
+        globalForMongo.leadMarketContactMessageIndexPromise = undefined;
+        throw error;
+      });
+  }
+  await globalForMongo.leadMarketContactMessageIndexPromise;
+}
+
+export async function ensureReviewIndexes(db: Db) {
+  if (!globalForMongo.leadMarketReviewIndexPromise) {
+    globalForMongo.leadMarketReviewIndexPromise = Promise.all([
+      db.collection("reviews").createIndex({ userId: 1, productId: 1 }, { unique: true }),
+      db.collection("reviews").createIndex({ createdAt: -1 }),
+    ])
+      .then(() => undefined)
+      .catch((error: unknown) => {
+        globalForMongo.leadMarketReviewIndexPromise = undefined;
+        throw error;
+      });
+  }
+  await globalForMongo.leadMarketReviewIndexPromise;
 }
 
 export async function ensureCatalogIndexes(db: Db) {

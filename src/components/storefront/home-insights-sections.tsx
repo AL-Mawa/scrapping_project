@@ -1,8 +1,20 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
+import Link from "next/link";
 import { toast } from "sonner";
-import { BadgeCheck, CheckCircle2, Layers, Quote, RefreshCw, Workflow } from "lucide-react";
+import {
+  ArrowRight,
+  BadgeCheck,
+  CheckCircle2,
+  Database,
+  Layers,
+  Quote,
+  RefreshCw,
+  Search,
+  Workflow,
+} from "lucide-react";
+import type { CatalogProduct } from "@/lib/catalog-types";
 
 const CAPABILITIES = [
   {
@@ -65,22 +77,134 @@ export function HomeInsightsSections() {
   const [leadCount, setLeadCount] = useState("");
   const [email, setEmail] = useState("");
   const [submitted, setSubmitted] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [formError, setFormError] = useState("");
+  const [catalogProducts, setCatalogProducts] = useState<CatalogProduct[]>([]);
+  const [catalogLoaded, setCatalogLoaded] = useState(false);
 
-  const handleRequestSubmit = (e: FormEvent) => {
+  useEffect(() => {
+    let active = true;
+    fetch("/api/catalog", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { products?: CatalogProduct[] } | null) => {
+        if (active && Array.isArray(data?.products)) {
+          setCatalogProducts(data.products);
+        }
+      })
+      .catch(() => {
+        // Keep form working even if live catalog preview fails
+      })
+      .finally(() => {
+        if (active) setCatalogLoaded(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const hasSearchQuery = Boolean(industry.trim() || location.trim() || leadCount.trim());
+
+  const matchingProducts = useMemo(() => {
+    if (!hasSearchQuery || catalogProducts.length === 0) return [];
+    const industryTerms = industry
+      .toLowerCase()
+      .split(/[\s,;/]+/)
+      .map((t) => t.trim())
+      .filter((t) => t.length >= 2);
+    const locationTerms = location
+      .toLowerCase()
+      .split(/[\s,;/]+/)
+      .map((t) => t.trim())
+      .filter((t) => t.length >= 2);
+    const minLeadsRaw = Number(leadCount.replace(/[^\d]/g, ""));
+    const minLeads = Number.isFinite(minLeadsRaw) && minLeadsRaw > 0 ? minLeadsRaw : 0;
+
+    return catalogProducts
+      .filter((product) => {
+        const text = [
+          product.name,
+          product.description,
+          product.category?.name ?? "",
+          product.location_coverage,
+        ]
+          .join(" ")
+          .toLowerCase();
+        const locationText = [product.location_coverage, product.name, product.description]
+          .join(" ")
+          .toLowerCase();
+
+        const industryOk =
+          industryTerms.length === 0 || industryTerms.some((term) => text.includes(term));
+        const locationOk =
+          locationTerms.length === 0 ||
+          locationTerms.some((term) => locationText.includes(term));
+        const countOk = minLeads === 0 || product.lead_count >= minLeads;
+
+        return industryOk && locationOk && countOk;
+      })
+      .slice(0, 3);
+  }, [catalogProducts, hasSearchQuery, industry, leadCount, location]);
+
+  const handleRequestSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!industry.trim() || !email.trim()) return;
-    setSubmitted(true);
-    toast.success(`Custom list request received for ${industry.trim()}`);
+    if (busy) return;
+    const cleanIndustry = industry.trim();
+    const cleanEmail = email.trim();
+    if (cleanIndustry.length < 2) {
+      setFormError("Enter at least 2 characters for target industry.");
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setFormError("Enter a valid work email address.");
+      return;
+    }
+
+    setFormError("");
+    setBusy(true);
+    try {
+      const details = [
+        cleanIndustry,
+        location.trim() ? `(${location.trim()})` : "",
+        leadCount.trim() ? `— ${leadCount.trim()} leads` : "",
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .slice(0, 160);
+
+      const response = await fetch("/api/sample-requests", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: `Custom List (${cleanEmail.split("@")[0] || "Lead"})`.slice(0, 120),
+          email: cleanEmail,
+          mobile: "",
+          requiredDatabase: details,
+          source: "home_custom_form",
+        }),
+      });
+      const result = (await response.json()) as { error?: string };
+      if (!response.ok) {
+        throw new Error(result.error || "Could not submit your request. Please try again.");
+      }
+      setSubmitted(true);
+      toast.success(`Custom list request saved for ${cleanIndustry}`);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "Could not submit request.");
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
     <>
       <section className="lm-section" aria-label="Data quality and capabilities">
-        <div style={{ width: "min(1200px, calc(100% - 64px))", marginInline: "auto", paddingBlock: "64px" }}>
+        <div className="lm-insights-container">
           <div
+            className="lm-insights-hero-grid"
             style={{
               display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))",
+              gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 320px), 1fr))",
               gap: "48px",
               alignItems: "start",
               marginBottom: "48px",
@@ -120,7 +244,7 @@ export function HomeInsightsSections() {
             <div
               style={{
                 display: "grid",
-                gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+                gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))",
                 gap: "16px",
               }}
             >
@@ -168,7 +292,7 @@ export function HomeInsightsSections() {
           <div
             style={{
               display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
+              gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))",
               gap: "18px",
               marginBottom: "24px",
             }}
@@ -203,13 +327,14 @@ export function HomeInsightsSections() {
           </div>
 
           <div
+            className="lm-custom-dataset-card"
             style={{
               padding: "32px",
               borderRadius: "16px",
               border: "1px solid oklch(0.90 0.03 149)",
               background: "oklch(0.985 0.012 149)",
               display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))",
+              gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 280px), 1fr))",
               gap: "28px",
               alignItems: "center",
             }}
@@ -246,40 +371,33 @@ export function HomeInsightsSections() {
             </div>
 
             {submitted ? (
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: "12px",
-                  padding: "20px",
-                  borderRadius: "12px",
-                  background: "var(--lm-white)",
-                  border: "1px solid oklch(0.88 0.04 149)",
-                  color: "var(--lm-navy)",
-                  fontSize: "14px",
-                  fontWeight: 500,
-                }}
-              >
-                <CheckCircle2 size={20} style={{ color: "var(--lm-green)", flexShrink: 0 }} />
-                <span>
-                  Request received for <strong>{industry}</strong>. We&apos;ll send a custom sample to{" "}
-                  <strong>{email}</strong>.
-                </span>
+              <div className="lm-custom-success-card" role="status">
+                <CheckCircle2 size={22} style={{ color: "var(--lm-green)", flexShrink: 0 }} />
+                <div>
+                  <strong>Request saved!</strong>
+                  <p>
+                    We&apos;ve saved your custom list request for <strong>{industry}</strong>
+                    {location.trim() ? ` (${location.trim()})` : ""}. Our team will send a sample
+                    to <strong>{email}</strong>.
+                  </p>
+                  <button
+                    type="button"
+                    className="lm-custom-reset-link"
+                    onClick={() => {
+                      setSubmitted(false);
+                      setIndustry("");
+                      setLocation("");
+                      setLeadCount("");
+                      setFormError("");
+                    }}
+                  >
+                    Submit another request
+                  </button>
+                </div>
               </div>
             ) : (
-              <form
-                onSubmit={handleRequestSubmit}
-                style={{
-                  padding: "22px",
-                  borderRadius: "12px",
-                  background: "var(--lm-white)",
-                  border: "1px solid oklch(0.92 0.01 255)",
-                  display: "grid",
-                  gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
-                  gap: "12px",
-                }}
-              >
-                <label style={{ display: "flex", flexDirection: "column", gap: "5px", fontSize: "12px", fontWeight: 600, color: "var(--lm-navy)" }}>
+              <form className="lm-custom-dataset-form" onSubmit={handleRequestSubmit}>
+                <label>
                   Target industry
                   <input
                     type="text"
@@ -287,51 +405,28 @@ export function HomeInsightsSections() {
                     placeholder="e.g. SaaS, Healthcare"
                     value={industry}
                     onChange={(e) => setIndustry(e.target.value)}
-                    style={{
-                      height: "40px",
-                      padding: "0 12px",
-                      borderRadius: "8px",
-                      border: "1px solid oklch(0.88 0.01 255)",
-                      fontSize: "13.5px",
-                      fontWeight: 400,
-                    }}
                   />
                 </label>
-                <label style={{ display: "flex", flexDirection: "column", gap: "5px", fontSize: "12px", fontWeight: 600, color: "var(--lm-navy)" }}>
+                <label>
                   City / Country
                   <input
                     type="text"
                     placeholder="e.g. Bengaluru, India"
                     value={location}
                     onChange={(e) => setLocation(e.target.value)}
-                    style={{
-                      height: "40px",
-                      padding: "0 12px",
-                      borderRadius: "8px",
-                      border: "1px solid oklch(0.88 0.01 255)",
-                      fontSize: "13.5px",
-                      fontWeight: 400,
-                    }}
                   />
                 </label>
-                <label style={{ display: "flex", flexDirection: "column", gap: "5px", fontSize: "12px", fontWeight: 600, color: "var(--lm-navy)" }}>
+                <label>
                   Desired lead count
                   <input
                     type="text"
+                    inputMode="numeric"
                     placeholder="e.g. 10,000"
                     value={leadCount}
                     onChange={(e) => setLeadCount(e.target.value)}
-                    style={{
-                      height: "40px",
-                      padding: "0 12px",
-                      borderRadius: "8px",
-                      border: "1px solid oklch(0.88 0.01 255)",
-                      fontSize: "13.5px",
-                      fontWeight: 400,
-                    }}
                   />
                 </label>
-                <label style={{ display: "flex", flexDirection: "column", gap: "5px", fontSize: "12px", fontWeight: 600, color: "var(--lm-navy)" }}>
+                <label>
                   Work email
                   <input
                     type="email"
@@ -339,19 +434,58 @@ export function HomeInsightsSections() {
                     placeholder="you@company.com"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    style={{
-                      height: "40px",
-                      padding: "0 12px",
-                      borderRadius: "8px",
-                      border: "1px solid oklch(0.88 0.01 255)",
-                      fontSize: "13.5px",
-                      fontWeight: 400,
-                    }}
                   />
                 </label>
+
+                {hasSearchQuery && catalogLoaded && (
+                  <div className="lm-custom-matches" aria-live="polite">
+                    {matchingProducts.length > 0 ? (
+                      <>
+                        <span className="lm-custom-matches-label">
+                          <Database size={13} />
+                          {matchingProducts.length} matching{" "}
+                          {matchingProducts.length === 1 ? "database" : "databases"} ready now
+                        </span>
+                        <div className="lm-custom-matches-list">
+                          {matchingProducts.map((product) => (
+                            <Link
+                              key={product.id}
+                              href={`/catalog/${encodeURIComponent(product.slug)}`}
+                              className="lm-custom-match-item"
+                            >
+                              <span>
+                                <strong>{product.name}</strong>
+                                <small>
+                                  {product.lead_count.toLocaleString("en-IN")} records ·{" "}
+                                  {product.location_coverage}
+                                </small>
+                              </span>
+                              <span className="lm-custom-match-price">
+                                ₹{product.selling_price.toLocaleString("en-IN")}
+                                <ArrowRight size={13} />
+                              </span>
+                            </Link>
+                          ))}
+                        </div>
+                      </>
+                    ) : (
+                      <span className="lm-custom-matches-empty">
+                        <Search size={13} /> No instant catalog match yet — submit below for a
+                        custom list.
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {formError && (
+                  <p className="lm-form-error" role="alert" style={{ gridColumn: "1 / -1", margin: 0 }}>
+                    {formError}
+                  </p>
+                )}
                 <button
                   type="submit"
                   className="lm-primary-button"
+                  disabled={busy}
                   style={{
                     gridColumn: "1 / -1",
                     height: "42px",
@@ -359,13 +493,13 @@ export function HomeInsightsSections() {
                     padding: "0 18px",
                     borderRadius: "8px",
                     border: "none",
-                    cursor: "pointer",
+                    cursor: busy ? "wait" : "pointer",
                     fontSize: "14px",
                     fontWeight: 600,
                     color: "var(--lm-white)",
                   }}
                 >
-                  Request custom list
+                  {busy ? "Saving request…" : "Request custom list"}
                 </button>
               </form>
             )}

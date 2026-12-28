@@ -30,7 +30,10 @@ export async function POST(request: Request, { params }: { params: Promise<{ top
       throw new ApiError("This top-up is not ready for approval.", 409);
     }
 
-    const payment = await getRazorpayPayment(topup["paymentId"]);
+    const payment = await getRazorpayPayment(topup["paymentId"], {
+      orderId: String(topup["orderId"]),
+      amountPaise: Number(topup["amountPaise"]),
+    });
     if (
       payment.status !== "captured" ||
       payment.order_id !== topup["orderId"] ||

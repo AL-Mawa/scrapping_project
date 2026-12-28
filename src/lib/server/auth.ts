@@ -34,6 +34,20 @@ export async function getAuthenticatedUser(request: Request) {
   return { user: { id: user._id, email: user.email }, buyer: user };
 }
 
+export async function getBuyerOrAdminSession(request: Request) {
+  const buyer = await getBuyerSessionUser(request);
+  if (buyer?.email) {
+    return { role: "buyer" as const, id: buyer._id, email: buyer.email };
+  }
+  const admin = await verifyAdminSessionToken(
+    getAdminSessionToken(request.headers.get("cookie")),
+  );
+  if (admin) {
+    return { role: "admin" as const, id: admin.email, email: admin.email };
+  }
+  throw new ApiError("Sign in to continue.", 401);
+}
+
 export async function requireAdmin(request: Request) {
   if (["POST", "PUT", "PATCH", "DELETE"].includes(request.method.toUpperCase())) {
     try {

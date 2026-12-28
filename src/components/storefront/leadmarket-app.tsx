@@ -1,10 +1,23 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { HeroSnapshotChart } from "@/components/storefront/hero-snapshot-chart";
 import { HomeInsightsSections } from "@/components/storefront/home-insights-sections";
+import { PurchaseStepsTimeline } from "@/components/storefront/purchase-steps-timeline";
+import { InitialLoader } from "@/components/storefront/initial-loader";
+import { FaqSection } from "@/components/storefront/faq-section";
+import { ReviewsSection } from "@/components/storefront/reviews-section";
+import { ScrollProgressBar } from "@/components/storefront/scroll-progress-bar";
+import { ScrollMotionEngine } from "@/components/storefront/scroll-motion-engine";
+import { SampleRequestModal } from "@/components/storefront/sample-request-modal";
+import { AdminSampleRequests } from "@/components/storefront/admin-sample-requests";
+import { AdminFileUpload } from "@/components/storefront/admin-file-upload";
+import { AdminCustomers } from "@/components/storefront/admin-customers";
+import { AdminContactMessages } from "@/components/storefront/admin-contact-messages";
+import { SamplePreviewTable } from "@/components/storefront/sample-preview-table";
+import { loadRazorpayCheckout } from "@/lib/razorpay-client";
 import {
   ArrowDownToLine,
   ArrowRight,
@@ -37,6 +50,7 @@ import {
   User,
   MapPin,
   Menu,
+  MessageSquare,
   Pencil,
   Plus,
   Search,
@@ -46,6 +60,7 @@ import {
   Sparkles,
   Tag,
   Trash2,
+  Upload,
   UsersRound,
   X,
 } from "lucide-react";
@@ -69,6 +84,7 @@ type Product = CatalogProduct & {
 };
 type Order = CatalogOrder & {
   product: Pick<Product, "name" | "slug"> | null;
+  customer?: { fullName: string; email: string } | null;
 };
 type DemoOrder = {
   id: string;
@@ -90,7 +106,7 @@ export type StorePage =
   | "admin"
   | "admin-login"
   | "admin-topups";
-type AuthMode = "signin" | "signup" | "reset-request" | "update-password" | "verify-email";
+type AuthMode = "signin" | "signup" | "admin" | "reset-request" | "update-password" | "verify-email";
 
 const money = (amount: number) =>
   new Intl.NumberFormat("en-IN", {
@@ -190,36 +206,27 @@ export function LeadMarketApp({
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    const sections = Array.from(document.querySelectorAll<HTMLElement>("main section:not(.lm-hero)"));
-    if (!sections.length) return;
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (entry.isIntersecting) {
-            entry.target.classList.add("is-visible");
-            observer.unobserve(entry.target);
-          }
-        }
-      },
-      { threshold: 0.1, rootMargin: "0px 0px -40px 0px" },
-    );
-
-    for (const section of sections) {
-      section.classList.add("lm-reveal");
-      observer.observe(section);
-    }
-
-    return () => observer.disconnect();
+    // Kept intentionally lightweight; continuous scroll motion is handled by ScrollMotionEngine
   }, [initialPage, loading]);
 
   useEffect(() => {
     const hero = document.querySelector<HTMLElement>(".lm-hero");
+    const parallaxSections = Array.from(
+      document.querySelectorAll<HTMLElement>(".lm-catalog, .lm-categories, .lm-contact-hero"),
+    );
     const header = document.querySelector<HTMLElement>(".lm-header");
+    const prefersReduced =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 
     const handleScroll = () => {
-      if (hero) {
-        hero.style.backgroundPositionY = `calc(50% + ${Math.round(window.scrollY * 0.25)}px)`;
+      if (!prefersReduced) {
+        if (hero) {
+          hero.style.backgroundPositionY = `calc(50% + ${Math.round(window.scrollY * 0.25)}px)`;
+        }
+        for (const section of parallaxSections) {
+          section.style.backgroundPositionY = `calc(50% + ${Math.round(window.scrollY * 0.18)}px)`;
+        }
       }
       if (header) {
         header.classList.toggle("is-scrolled", window.scrollY > 10);
@@ -241,10 +248,12 @@ export function LeadMarketApp({
   const [passwordResetToken, setPasswordResetToken] = useState<string | null>(null);
   const [emailVerificationToken, setEmailVerificationToken] = useState<string | null>(null);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
+  const [sampleModalOpen, setSampleModalOpen] = useState(false);
   const [adminProducts, setAdminProducts] = useState<Product[]>([]);
   const [adminCategories, setAdminCategories] = useState<Category[]>([]);
   const [checkoutProduct, setCheckoutProduct] = useState<Product | null>(null);
   const [pendingPurchase, setPendingPurchase] = useState<Product | null>(null);
+  const [pendingSample, setPendingSample] = useState<Product | null>(null);
   const [walletBalancePaise, setWalletBalancePaise] = useState<number | null>(null);
   const [purchasedProductIds, setPurchasedProductIds] = useState<string[]>([]);
   const [customerWorkspaceError, setCustomerWorkspaceError] = useState("");
@@ -275,12 +284,39 @@ export function LeadMarketApp({
   }, []);
 
   useEffect(() => {
+    if (initialPage !== "home") return;
+    if (window.sessionStorage.getItem("lm_sample_modal_seen") === "1") return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.has("reset_token") || params.has("verify_token") || params.has("login")) return;
+
+    const timer = window.setTimeout(() => {
+      if (window.sessionStorage.getItem("lm_sample_modal_seen") === "1") return;
+      window.sessionStorage.setItem("lm_sample_modal_seen", "1");
+      setSampleModalOpen(true);
+    }, 1800);
+    return () => window.clearTimeout(timer);
+  }, [initialPage]);
+
+  const handledDeepLinkProductRef = useRef<string | null>(null);
+
+  useEffect(() => {
     if (initialPage !== "catalog") return;
     const categoryId = new URLSearchParams(window.location.search).get("category");
     if (categoryId && categories.some((category) => category.id === categoryId)) {
       setCategoryFilter(categoryId);
     }
   }, [categories, initialPage]);
+
+  useEffect(() => {
+    if (initialPage !== "catalog" || products.length === 0) return;
+    const productId = new URLSearchParams(window.location.search).get("product");
+    if (!productId || handledDeepLinkProductRef.current === productId) return;
+    const matched = products.find((p) => p.id === productId || p.slug === productId);
+    if (matched) {
+      handledDeepLinkProductRef.current = productId;
+      setSelectedProduct(matched);
+    }
+  }, [initialPage, products]);
 
   const loadCatalog = useCallback(async () => {
     setLoading(true);
@@ -358,6 +394,7 @@ export function LeadMarketApp({
     const url = new URL(window.location.href);
     const resetToken = url.searchParams.get("reset_token");
     const verificationToken = url.searchParams.get("verify_token");
+    const openLogin = url.searchParams.get("login");
     if (resetToken) {
       setPasswordResetToken(resetToken);
       setAuthMode("update-password");
@@ -368,8 +405,12 @@ export function LeadMarketApp({
       setAuthMode("verify-email");
       setAuthOpen(true);
       url.searchParams.delete("verify_token");
+    } else if (openLogin === "1") {
+      setAuthMode("signin");
+      setAuthOpen(true);
+      url.searchParams.delete("login");
     }
-    if (resetToken || verificationToken) {
+    if (resetToken || verificationToken || openLogin === "1") {
       window.history.replaceState(
         window.history.state,
         "",
@@ -455,14 +496,48 @@ export function LeadMarketApp({
 
   const beginPurchase = (product: Product) => {
     setSelectedProduct(null);
-    setCheckoutError(customerWorkspaceError);
-    if (!session) {
+    setPendingSample(null);
+    setCheckoutError(isAdmin && !session ? "" : customerWorkspaceError);
+    if (!session && !isAdmin) {
       setPendingPurchase(product);
       setAuthMode("signin");
       setAuthOpen(true);
       return;
     }
     setCheckoutProduct(product);
+  };
+
+  const performSampleDownload = async (product: Product) => {
+    const response = await fetch(
+      `/api/catalog/sample?productId=${encodeURIComponent(product.id)}`,
+      { cache: "no-store", credentials: "same-origin" },
+    );
+    const result = (await response.json()) as { url?: string | null; error?: string };
+    if (response.status === 401) {
+      setSession(null);
+      setSelectedProduct(null);
+      setPendingPurchase(null);
+      setPendingSample(product);
+      setAuthMode("signin");
+      setAuthOpen(true);
+      return;
+    }
+    if (!response.ok) {
+      throw new Error(result.error || "Could not create a sample download link.");
+    }
+    if (result.url) {
+      window.location.assign(result.url);
+      return;
+    }
+    const csv = `${sampleHeaders.join(",")}\r\n`;
+    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${product.slug}-sample-headers-only.csv`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const handleAuthComplete = async () => {
@@ -473,6 +548,16 @@ export function LeadMarketApp({
     if (pendingPurchase) {
       setCheckoutProduct(pendingPurchase);
       setPendingPurchase(null);
+      return;
+    }
+    if (pendingSample) {
+      const productToDownload = pendingSample;
+      setPendingSample(null);
+      try {
+        await performSampleDownload(productToDownload);
+      } catch (error) {
+        window.alert(`Sample download failed: ${getErrorMessage(error)}`);
+      }
     }
   };
 
@@ -506,30 +591,119 @@ export function LeadMarketApp({
     }
   };
 
-  const downloadSample = async (product: Product) => {
-    if (!product.sample_enabled) return;
+  const completeRazorpayPurchase = async () => {
+    if (!checkoutProduct || !session) return;
+    setCheckoutBusy(true);
+    setCheckoutError("");
     try {
-      const response = await fetch(
-        `/api/catalog/sample?productId=${encodeURIComponent(product.id)}`,
-        { cache: "no-store" },
-      );
-      const result = (await response.json()) as { url?: string | null; error?: string };
+      const response = await fetch("/api/customer/purchases/razorpay", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({ productId: checkoutProduct.id }),
+      });
+      const order = (await response.json()) as {
+        localOrderId: string;
+        orderId: string;
+        keyId: string;
+        amountPaise: number;
+        currency: "INR";
+        productName: string;
+        email: string;
+        dummyMode?: boolean;
+        dummyPayment?: { paymentId: string; signature: string };
+        error?: string;
+      };
       if (!response.ok) {
-        throw new Error(result.error || "Could not create a sample download link.");
+        throw new Error(order.error || "Could not start Razorpay checkout.");
       }
-      if (result.url) {
-        window.location.assign(result.url);
+
+      const verifyAndFinish = async (payment: {
+        razorpay_order_id: string;
+        razorpay_payment_id: string;
+        razorpay_signature: string;
+      }) => {
+        const verifyRes = await fetch("/api/customer/purchases/razorpay", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify({
+            localOrderId: order.localOrderId,
+            orderId: payment.razorpay_order_id,
+            paymentId: payment.razorpay_payment_id,
+            signature: payment.razorpay_signature,
+          }),
+        });
+        const verifyBody = (await verifyRes.json()) as { error?: string };
+        if (!verifyRes.ok) {
+          throw new Error(verifyBody.error || "Payment verification failed.");
+        }
+        setPurchasedProductIds((current) =>
+          current.includes(checkoutProduct.id) ? current : [...current, checkoutProduct.id],
+        );
+        await loadCustomerWorkspace(session.user.id);
+        setCheckoutProduct(null);
+        router.push("/dashboard#lm-my-databases");
+      };
+
+      if (order.dummyMode && order.dummyPayment) {
+        const ok = window.confirm(
+          `Razorpay dummy test mode: Pay ${moneyPaise(order.amountPaise)} for ${order.productName}?`,
+        );
+        if (!ok) {
+          setCheckoutBusy(false);
+          return;
+        }
+        await verifyAndFinish({
+          razorpay_order_id: order.orderId,
+          razorpay_payment_id: order.dummyPayment.paymentId,
+          razorpay_signature: order.dummyPayment.signature,
+        });
         return;
       }
-      const csv = `${sampleHeaders.join(",")}\r\n`;
-      const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `${product.slug}-sample-headers-only.csv`;
-      document.body.append(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+      await loadRazorpayCheckout();
+      if (!window.Razorpay) {
+        throw new Error("Razorpay Checkout could not be initialized. Please try again.");
+      }
+      const checkout = new window.Razorpay({
+        key: order.keyId,
+        amount: order.amountPaise,
+        currency: order.currency,
+        name: "LeadMarket",
+        description: `${order.productName} · ${moneyPaise(order.amountPaise)}`,
+        order_id: order.orderId,
+        prefill: { email: order.email },
+        handler: (payment) => {
+          void verifyAndFinish(payment)
+            .catch((err) => setCheckoutError(getErrorMessage(err)))
+            .finally(() => setCheckoutBusy(false));
+        },
+        modal: {
+          ondismiss: () => {
+            setCheckoutBusy(false);
+          },
+        },
+      });
+      checkout.open();
+    } catch (error) {
+      setCheckoutError(getErrorMessage(error));
+      setCheckoutBusy(false);
+    }
+  };
+
+  const downloadSample = async (product: Product) => {
+    if (!product.sample_enabled) return;
+    if (!session && !isAdmin) {
+      setSelectedProduct(null);
+      setPendingPurchase(null);
+      setPendingSample(product);
+      setAuthMode("signin");
+      setAuthOpen(true);
+      return;
+    }
+    try {
+      await performSampleDownload(product);
     } catch (error) {
       window.alert(`Sample download failed: ${getErrorMessage(error)}`);
     }
@@ -592,6 +766,9 @@ export function LeadMarketApp({
 
   return (
     <main className="lm-app">
+      <InitialLoader />
+      <ScrollProgressBar />
+      <ScrollMotionEngine pageKey={`${initialPage}-${loading}-${products.length}-${categories.length}`} />
       <header className="lm-header">
         <div className="lm-header-inner">
           <Link className="lm-brand" href="/" aria-label="LeadMarket home">
@@ -641,14 +818,44 @@ export function LeadMarketApp({
             >
               Contact
             </Link>
-            {isAdmin && (
-              <Link href="/admin" className="lm-nav-admin" onClick={() => setMobileMenuOpen(false)}>
-                Admin workspace
+            {session && !isAdmin && (
+              <Link
+                href="/dashboard"
+                className="lm-nav-dashboard"
+                aria-current={initialPage === "dashboard" ? "page" : undefined}
+                onClick={() => setMobileMenuOpen(false)}
+              >
+                Dashboard
               </Link>
             )}
           </nav>
-          <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-            {session ? (
+          <div className="lm-header-right-actions">
+            {isAdmin ? (
+              <div className="lm-header-admin-group">
+                <Link
+                  href="/admin"
+                  className="lm-header-admin-pill"
+                  aria-label="Open admin workspace"
+                  title="Admin workspace"
+                  onClick={() => setMobileMenuOpen(false)}
+                >
+                  <ShieldCheck size={17} />
+                  <span>Admin</span>
+                </Link>
+                <button
+                  type="button"
+                  className="lm-header-admin-logout"
+                  aria-label="Sign out admin"
+                  title="Sign out admin"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    void logoutAdmin();
+                  }}
+                >
+                  <LogOut size={16} />
+                </button>
+              </div>
+            ) : session ? (
               <Button
                 type="button"
                 className="lm-header-cta"
@@ -739,6 +946,14 @@ export function LeadMarketApp({
                     Explore the catalog <ArrowRight size={16} />
                   </Link>
                 </Button>
+                <button
+                  type="button"
+                  className="lm-sample-cta-btn"
+                  onClick={() => setSampleModalOpen(true)}
+                >
+                  <FileSpreadsheet size={16} />
+                  Get free sample
+                </button>
                 <Link className="lm-text-link" href="/about">
                   How it works <span aria-hidden="true">→</span>
                 </Link>
@@ -974,8 +1189,8 @@ export function LeadMarketApp({
           {!loading && !catalogError && (
             <div className="lm-catalog-note">
               <ShieldCheck size={17} />
-              Listings are managed by the LeadMarket team. Sample CSVs contain column headers only,
-              never real contact details.
+              Listings are managed by the LeadMarket team. Preview rows mask contact details; sign
+              in to download sample CSVs or purchase full access.
             </div>
           )}
         </section>
@@ -1116,7 +1331,25 @@ export function LeadMarketApp({
 
       {initialPage === "contact" && <ContactPage />}
 
+      {initialPage === "home" && (
+        <section className="lm-industry-strip" aria-label="Industries served">
+          <div className="lm-industry-strip-inner">
+            <span className="lm-industry-strip-label">BUILT FOR TEAMS IN</span>
+            <div className="lm-industry-chips">
+              <span>SaaS &amp; Tech</span>
+              <span>Manufacturing</span>
+              <span>Healthcare</span>
+              <span>Real Estate</span>
+              <span>Finance &amp; CA</span>
+              <span>Retail &amp; D2C</span>
+            </div>
+          </div>
+        </section>
+      )}
+      {initialPage === "home" && <PurchaseStepsTimeline />}
       {initialPage === "home" && <HomeInsightsSections />}
+      {initialPage === "home" && <ReviewsSection />}
+      {initialPage === "home" && <FaqSection />}
 
       {initialPage === "home" && (
         <section className="lm-cta">
@@ -1148,12 +1381,19 @@ export function LeadMarketApp({
               </span>
             </Link>
             <p>Curated business database listings for teams ready to grow.</p>
+            <div className="lm-footer-company-meta">
+              <span>Support: <a href="mailto:hello@leadmarket.in">hello@leadmarket.in</a></span>
+              <span>Hours: Mon–Sat, 10:00 AM – 7:00 PM IST</span>
+            </div>
           </div>
           <div className="lm-footer-links">
             <div>
               <strong>Explore</strong>
               <Link href="/catalog">All databases</Link>
               <Link href="/categories">Categories</Link>
+              <button type="button" onClick={() => setSampleModalOpen(true)}>
+                Get free sample
+              </button>
               <Link href="/about">How it works</Link>
             </div>
             <div>
@@ -1168,6 +1408,19 @@ export function LeadMarketApp({
             </div>
           </div>
         </div>
+        <div className="lm-footer-trust">
+          <span className="lm-footer-trust-label">
+            <ShieldCheck size={14} /> Secured payments powered by
+          </span>
+          <div className="lm-payment-badges" aria-label="Accepted payment methods">
+            <span className="lm-pay-badge lm-pay-razorpay">Razorpay</span>
+            <span className="lm-pay-badge">UPI</span>
+            <span className="lm-pay-badge">Visa</span>
+            <span className="lm-pay-badge">Mastercard</span>
+            <span className="lm-pay-badge">RuPay</span>
+            <span className="lm-pay-badge">Netbanking</span>
+          </div>
+        </div>
         <div className="lm-footer-bottom">
           <span>© {new Date().getFullYear()} LeadMarket. All rights reserved.</span>
           <span>
@@ -1176,6 +1429,14 @@ export function LeadMarketApp({
         </div>
       </footer>
 
+      <SampleRequestModal
+        open={sampleModalOpen && !authOpen && !accountOpen && !selectedProduct && !checkoutProduct}
+        onClose={() => setSampleModalOpen(false)}
+        categories={categories.map((category) => category.name)}
+        defaultEmail={session?.user.email}
+        defaultName={session?.user.user_metadata.full_name}
+        source="modal"
+      />
       <ProductDetails
         product={selectedProduct}
         related={products
@@ -1199,6 +1460,10 @@ export function LeadMarketApp({
         onPasswordResetComplete={() => setPasswordResetToken(null)}
         onClose={() => setAuthOpen(false)}
         onComplete={handleAuthComplete}
+        onAdminComplete={async () => {
+          setAuthOpen(false);
+          await completeAdminLogin();
+        }}
       />
       <AccountDialog
         open={accountOpen}
@@ -1227,13 +1492,17 @@ export function LeadMarketApp({
       <CheckoutDialog
         product={checkoutProduct}
         walletBalancePaise={walletBalancePaise}
-        error={checkoutError || customerWorkspaceError}
+        error={isAdmin && !session ? checkoutError : checkoutError || customerWorkspaceError}
         alreadyPurchased={Boolean(
           checkoutProduct && purchasedProductIds.includes(checkoutProduct.id),
         )}
         busy={checkoutBusy}
+        isAdmin={isAdmin}
+        hasBuyerSession={Boolean(session)}
         onClose={() => setCheckoutProduct(null)}
         onComplete={() => void completeWalletPurchase()}
+        onPayWithRazorpay={() => void completeRazorpayPurchase()}
+        onSample={() => checkoutProduct && void downloadSample(checkoutProduct)}
       />
     </main>
   );
@@ -1265,7 +1534,11 @@ function ProductCard({
       </div>
       <div className="lm-product-body">
         <span className="lm-product-category">{product.category?.name ?? "Business database"}</span>
-        <h3>{product.name}</h3>
+        <h3>
+          <Link href={`/catalog/${encodeURIComponent(product.slug)}`} className="lm-product-title-link">
+            {product.name}
+          </Link>
+        </h3>
         <p className="lm-product-description">{product.description}</p>
         <div className="lm-product-facts">
           <span>
@@ -1367,13 +1640,19 @@ function ProductDetails({
                     <span>last updated</span>
                   </div>
                 </div>
+                {product.sample_enabled && <SamplePreviewTable productId={product.id} />}
                 <div className="lm-included-box">
                   <strong>About this database</strong>
                   <p>
                     This listing describes a complete business database, not individual leads.
-                    Sample downloads contain column headers only; no real contact records are
-                    included in demo samples.
+                    Preview rows mask contact details until you sign in and purchase the full file.
                   </p>
+                  <Link
+                    href={`/catalog/${encodeURIComponent(product.slug)}`}
+                    className="lm-detail-page-link"
+                  >
+                    Open shareable database page <ArrowRight size={14} />
+                  </Link>
                 </div>
                 {related.length > 0 && (
                   <div className="lm-related">
@@ -1438,6 +1717,7 @@ function AuthDialog({
   onPasswordResetComplete,
   onClose,
   onComplete,
+  onAdminComplete,
 }: {
   open: boolean;
   mode: AuthMode;
@@ -1447,6 +1727,7 @@ function AuthDialog({
   onPasswordResetComplete: () => void;
   onClose: () => void;
   onComplete: () => void | Promise<void>;
+  onAdminComplete?: (() => void | Promise<void>) | undefined;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -1478,7 +1759,11 @@ function AuthDialog({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         });
-        const result = (await response.json()) as { message?: string; error?: string };
+        const result = (await response.json()) as {
+          message?: string;
+          error?: string;
+          autoSignedIn?: boolean;
+        };
         if (!response.ok) throw new Error(result.error || "Authentication request failed.");
         return result;
       };
@@ -1516,6 +1801,18 @@ function AuthDialog({
         return;
       }
 
+      if (mode === "admin") {
+        if (!submittedEmail || !password) {
+          throw new Error("Enter your admin username/email and password.");
+        }
+        await adminRequest<{ ok: boolean }>("/api/admin/session", {
+          method: "POST",
+          body: JSON.stringify({ email: submittedEmail, password }),
+        });
+        await onAdminComplete?.();
+        return;
+      }
+
       if (mode === "signup") {
         const fullName = String(formData.get("fullName") ?? "").trim();
         const company = String(formData.get("company") ?? "").trim();
@@ -1528,6 +1825,10 @@ function AuthDialog({
           fullName,
           companyName: company,
         });
+        if (result.autoSignedIn) {
+          await onComplete();
+          return;
+        }
         setMessage(result.message || "Check your email for a verification link.");
         return;
       } else {
@@ -1549,277 +1850,536 @@ function AuthDialog({
       ? "Sign in to your account"
       : mode === "signup"
         ? "Create your account"
-        : mode === "reset-request"
-          ? "Reset your password"
-          : mode === "update-password"
-            ? "Choose a new password"
-            : "Verify your email";
+        : mode === "admin"
+          ? "Administrator sign in"
+          : mode === "reset-request"
+            ? "Reset your password"
+            : mode === "update-password"
+              ? "Choose a new password"
+              : "Verify your email";
   const description =
-    mode === "reset-request"
-      ? "Enter the email address linked to your account and we’ll send a reset link."
-      : mode === "update-password"
-        ? "Choose a new password with at least 12 characters."
-        : mode === "verify-email"
-          ? "Confirm your email address to activate your LeadMarket account."
-          : "Save your account details and view your database orders.";
+    mode === "admin"
+      ? "Sign in with your administrator credentials to manage the catalog."
+      : mode === "reset-request"
+        ? "Enter the email address linked to your account and we’ll send a reset link."
+        : mode === "update-password"
+          ? "Choose a new password with at least 12 characters."
+          : mode === "verify-email"
+            ? "Confirm your email address to activate your LeadMarket account."
+            : "Save your account details and view your database orders.";
+
+  const brandHeading =
+    mode === "signin"
+      ? "Access your business databases in seconds"
+      : mode === "signup"
+        ? "Build your pipeline with verified B2B data"
+        : mode === "admin"
+          ? "Manage your LeadMarket control center"
+          : "Secure account access";
+  const authBenefits =
+    mode === "admin"
+      ? [
+          "Upload & publish .csv / .xlsx database files",
+          "Manage customers, orders & wallet approvals",
+          "Review sample requests & contact messages",
+          "Protected HttpOnly admin session security",
+        ]
+      : [
+          "Instant Excel & CSV downloads",
+          "Preview samples before buying",
+          "Secure wallet & order history",
+          "Protected account & session security",
+        ];
 
   return (
     <Dialog open={open} onOpenChange={(value) => !value && onClose()}>
       <DialogContent className="lm-dialog lm-auth-dialog">
-        <DialogHeader className="lm-dialog-heading">
-          <span className="lm-kicker">
-            {mode === "signin"
-              ? "WELCOME BACK"
-              : mode === "signup"
-                ? "GET STARTED"
-                : mode === "reset-request"
-                  ? "ACCOUNT RECOVERY"
-                  : mode === "verify-email"
-                    ? "VERIFY YOUR ACCOUNT"
-                    : "SECURE YOUR ACCOUNT"}
-          </span>
-          <DialogTitle>{heading}</DialogTitle>
-          <DialogDescription>{description}</DialogDescription>
-        </DialogHeader>
-        {(mode === "signin" || mode === "signup") && (
-          <div className="lm-auth-tabs">
-            <button
-              type="button"
-              className={mode === "signin" ? "active" : ""}
-              onClick={() => onModeChange("signin")}
-            >
-              Sign in
-            </button>
-            <button
-              type="button"
-              className={mode === "signup" ? "active" : ""}
-              onClick={() => onModeChange("signup")}
-            >
-              Create account
-            </button>
+        <div className="lm-auth-split">
+          <div className="lm-auth-brand-panel">
+            <span className="lm-auth-brand-kicker">LEADMARKET</span>
+            <h2>{brandHeading}</h2>
+            <ul className="lm-auth-benefits">
+              {authBenefits.map((item) => (
+                <li key={item}>
+                  <span className="lm-auth-benefit-check" aria-hidden="true">
+                    <Check size={13} strokeWidth={2.75} />
+                  </span>
+                  <span>{item}</span>
+                </li>
+              ))}
+            </ul>
+            <p className="lm-auth-brand-foot">
+              <ShieldCheck size={14} /> Private files · Transparent pricing
+            </p>
           </div>
-        )}
-        <form key={mode} className="lm-form" onSubmit={(event) => void submit(event)}>
-          {mode === "signup" && (
-            <div className="lm-auth-row-2">
-              <label>
-                Full name
-                <div className="lm-input-icon-wrap">
-                  <User size={16} />
-                  <Input name="fullName" autoComplete="name" placeholder="Your full name" required maxLength={120} />
-                </div>
-              </label>
-              <label>
-                Company <span className="lm-optional">(optional)</span>
-                <div className="lm-input-icon-wrap">
-                  <Building2 size={16} />
-                  <Input name="company" autoComplete="organization" placeholder="Company name" maxLength={160} />
-                </div>
-              </label>
-            </div>
-          )}
-          {(mode === "signin" || mode === "signup" || mode === "reset-request") && (
-            <label>
-              Work email
-              <div className="lm-input-icon-wrap">
-                <Mail size={16} />
-                <Input
-                  name="email"
-                  type="email"
-                  autoComplete="email"
-                  placeholder="you@company.com"
-                  required
-                  maxLength={254}
-                  value={email}
-                  onChange={(event) => setEmail(event.target.value)}
-                />
-              </div>
-            </label>
-          )}
-          {mode === "signin" && (
-            <button
-              className="lm-auth-link"
-              type="button"
-              onClick={() => onModeChange("reset-request")}
-            >
-              Forgot password?
-            </button>
-          )}
-          {(mode === "signin" ||
-            mode === "signup" ||
-            (mode === "update-password" && !passwordResetCompleted)) && (
-            <label>
-              {mode === "update-password" ? "New password" : "Password"}
-              <span className="lm-admin-password-entry">
-                <Input
-                  name="password"
-                  type={showPassword ? "text" : "password"}
-                  autoComplete={mode === "signin" ? "current-password" : "new-password"}
-                  minLength={mode === "signin" ? undefined : 12}
-                  required
-                />
-                <button
-                  className="lm-password-toggle"
-                  type="button"
-                  aria-label={showPassword ? "Hide password" : "Show password"}
-                  aria-pressed={showPassword}
-                  onClick={() => setShowPassword((visible) => !visible)}
-                >
-                  {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-                </button>
-              </span>
-            </label>
-          )}
-          {mode === "update-password" && !passwordResetCompleted && (
-            <label>
-              Confirm new password
-              <span className="lm-admin-password-entry">
-                <Input
-                  name="confirmPassword"
-                  type={showPassword ? "text" : "password"}
-                  autoComplete="new-password"
-                  minLength={12}
-                  required
-                />
-                <button
-                  className="lm-password-toggle"
-                  type="button"
-                  aria-label={showPassword ? "Hide passwords" : "Show passwords"}
-                  aria-pressed={showPassword}
-                  onClick={() => setShowPassword((visible) => !visible)}
-                >
-                  {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-                </button>
-              </span>
-            </label>
-          )}
-          {mode === "reset-request" && (
-            <button className="lm-auth-link" type="button" onClick={() => onModeChange("signin")}>
-              Back to sign in
-            </button>
-          )}
-          {mode === "verify-email" && (
-            <p className="lm-muted">This one-time verification link expires after 24 hours.</p>
-          )}
-          {error && (
-            <p className="lm-form-error" role="alert">
-              {error}
-            </p>
-          )}
-          {message && (
-            <p className="lm-form-success" role="status">
-              {message}
-            </p>
-          )}
-          <Button
-            className="lm-primary-button lm-full-button"
-            type={mode === "update-password" && passwordResetCompleted ? "button" : "submit"}
-            disabled={busy}
-            onClick={
-              mode === "update-password" && passwordResetCompleted
-                ? () => onModeChange("signin")
-                : undefined
-            }
-          >
-            {busy ? <LoaderCircle className="lm-spinner" size={16} /> : null}
-            {busy
-              ? "Please wait…"
-              : mode === "update-password" && passwordResetCompleted
-                ? "Back to sign in"
-                : mode === "signin"
-                  ? "Sign in"
+
+          <div className="lm-auth-form-panel">
+            <DialogHeader className="lm-dialog-heading lm-auth-heading">
+              <span className="lm-kicker">
+                {mode === "signin"
+                  ? "WELCOME BACK"
                   : mode === "signup"
-                    ? "Create account"
-                    : mode === "reset-request"
-                      ? "Send reset link"
-                      : mode === "update-password"
-                        ? "Update password"
-                        : "Verify email"}
-          </Button>
-          {(mode === "signin" || mode === "signup") && (
-            <p className="lm-form-footnote">
-              <ShieldCheck size={14} />
-              Your account is managed securely by LeadMarket.
-            </p>
-          )}
-        </form>
+                    ? "GET STARTED"
+                    : mode === "admin"
+                      ? "ADMINISTRATOR ACCESS"
+                      : mode === "reset-request"
+                        ? "ACCOUNT RECOVERY"
+                        : mode === "verify-email"
+                          ? "VERIFY YOUR ACCOUNT"
+                          : "SECURE YOUR ACCOUNT"}
+              </span>
+              <DialogTitle>{heading}</DialogTitle>
+              <DialogDescription>{description}</DialogDescription>
+            </DialogHeader>
+            {(mode === "signin" || mode === "signup" || mode === "admin") && (
+              <div className="lm-auth-tabs lm-auth-tabs-3" role="tablist" aria-label="Authentication mode">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === "signin"}
+                  className={mode === "signin" ? "active" : ""}
+                  onClick={() => onModeChange("signin")}
+                >
+                  Sign in
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === "signup"}
+                  className={mode === "signup" ? "active" : ""}
+                  onClick={() => onModeChange("signup")}
+                >
+                  Create account
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === "admin"}
+                  className={mode === "admin" ? "active" : ""}
+                  onClick={() => onModeChange("admin")}
+                >
+                  Admin
+                </button>
+              </div>
+            )}
+            <form key={mode} className="lm-form lm-auth-form" onSubmit={(event) => void submit(event)}>
+              {mode === "signup" && (
+                <div className="lm-auth-row-2">
+                  <label className="lm-auth-field">
+                    <span className="lm-auth-label-row">
+                      <span>Full name</span>
+                    </span>
+                    <div className="lm-input-icon-wrap">
+                      <User size={16} />
+                      <Input
+                        name="fullName"
+                        autoComplete="name"
+                        placeholder="Your full name"
+                        required
+                        maxLength={120}
+                      />
+                    </div>
+                  </label>
+                  <label className="lm-auth-field">
+                    <span className="lm-auth-label-row">
+                      <span>
+                        Company <span className="lm-optional">(optional)</span>
+                      </span>
+                    </span>
+                    <div className="lm-input-icon-wrap">
+                      <Building2 size={16} />
+                      <Input
+                        name="company"
+                        autoComplete="organization"
+                        placeholder="Company name"
+                        maxLength={160}
+                      />
+                    </div>
+                  </label>
+                </div>
+              )}
+              {(mode === "signin" || mode === "signup" || mode === "reset-request" || mode === "admin") && (
+                <label className="lm-auth-field">
+                  <span className="lm-auth-label-row">
+                    <span>{mode === "admin" ? "Username or admin email" : "Work email"}</span>
+                  </span>
+                  <div className="lm-input-icon-wrap">
+                    {mode === "admin" ? <ShieldCheck size={16} /> : <Mail size={16} />}
+                    <Input
+                      name="email"
+                      type={mode === "admin" ? "text" : "email"}
+                      autoComplete={mode === "admin" ? "username" : "email"}
+                      placeholder={mode === "admin" ? "admin@yourdomain.com" : "you@company.com"}
+                      required
+                      maxLength={254}
+                      value={email}
+                      onChange={(event) => setEmail(event.target.value)}
+                    />
+                  </div>
+                </label>
+              )}
+              {(mode === "signin" ||
+                mode === "signup" ||
+                mode === "admin" ||
+                (mode === "update-password" && !passwordResetCompleted)) && (
+                <label className="lm-auth-field">
+                  <span className="lm-auth-label-row">
+                    <span>{mode === "update-password" ? "New password" : "Password"}</span>
+                    {mode === "signin" && (
+                      <button
+                        className="lm-auth-link"
+                        type="button"
+                        onClick={() => onModeChange("reset-request")}
+                      >
+                        Forgot password?
+                      </button>
+                    )}
+                    {mode === "signup" && (
+                      <span className="lm-auth-hint">Min. 12 characters</span>
+                    )}
+                  </span>
+                  <span className="lm-input-icon-wrap lm-admin-password-entry">
+                    <LockKeyhole size={16} />
+                    <Input
+                      name="password"
+                      type={showPassword ? "text" : "password"}
+                      autoComplete={
+                        mode === "signin" || mode === "admin" ? "current-password" : "new-password"
+                      }
+                      placeholder={
+                        mode === "signin" || mode === "admin"
+                          ? "Enter your password"
+                          : "Create a strong password"
+                      }
+                      minLength={mode === "signin" || mode === "admin" ? undefined : 12}
+                      required
+                    />
+                    <button
+                      className="lm-password-toggle"
+                      type="button"
+                      aria-label={showPassword ? "Hide password" : "Show password"}
+                      aria-pressed={showPassword}
+                      onClick={() => setShowPassword((visible) => !visible)}
+                    >
+                      {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                    </button>
+                  </span>
+                </label>
+              )}
+              {mode === "update-password" && !passwordResetCompleted && (
+                <label className="lm-auth-field">
+                  <span className="lm-auth-label-row">
+                    <span>Confirm new password</span>
+                  </span>
+                  <span className="lm-input-icon-wrap lm-admin-password-entry">
+                    <LockKeyhole size={16} />
+                    <Input
+                      name="confirmPassword"
+                      type={showPassword ? "text" : "password"}
+                      autoComplete="new-password"
+                      placeholder="Re-enter your new password"
+                      minLength={12}
+                      required
+                    />
+                    <button
+                      className="lm-password-toggle"
+                      type="button"
+                      aria-label={showPassword ? "Hide passwords" : "Show passwords"}
+                      aria-pressed={showPassword}
+                      onClick={() => setShowPassword((visible) => !visible)}
+                    >
+                      {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                    </button>
+                  </span>
+                </label>
+              )}
+              {mode === "reset-request" && (
+                <button
+                  className="lm-auth-link lm-auth-back-link"
+                  type="button"
+                  onClick={() => onModeChange("signin")}
+                >
+                  Back to sign in
+                </button>
+              )}
+              {mode === "verify-email" && (
+                <p className="lm-muted">This one-time verification link expires after 24 hours.</p>
+              )}
+              {error && (
+                <p className="lm-form-error" role="alert">
+                  {error}
+                </p>
+              )}
+              {message && (
+                <p className="lm-form-success" role="status">
+                  {message}
+                </p>
+              )}
+              <Button
+                className="lm-primary-button lm-full-button lm-auth-submit"
+                type={mode === "update-password" && passwordResetCompleted ? "button" : "submit"}
+                disabled={busy}
+                onClick={
+                  mode === "update-password" && passwordResetCompleted
+                    ? () => onModeChange("signin")
+                    : undefined
+                }
+              >
+                {busy ? <LoaderCircle className="lm-spinner" size={16} /> : null}
+                {busy
+                  ? "Please wait…"
+                  : mode === "update-password" && passwordResetCompleted
+                    ? "Back to sign in"
+                    : mode === "signin"
+                      ? "Sign in"
+                      : mode === "signup"
+                        ? "Create account"
+                        : mode === "admin"
+                          ? "Sign in to admin"
+                          : mode === "reset-request"
+                            ? "Send reset link"
+                            : mode === "update-password"
+                              ? "Update password"
+                              : "Verify email"}
+              </Button>
+              {(mode === "signin" || mode === "signup" || mode === "admin") && (
+                <p className="lm-form-footnote">
+                  <ShieldCheck size={14} />
+                  {mode === "admin"
+                    ? "Role-protected administrator session backed by MongoDB."
+                    : "Your account is managed securely by LeadMarket."}
+                </p>
+              )}
+            </form>
+          </div>
+        </div>
       </DialogContent>
     </Dialog>
   );
 }
 
+const CONTACT_TOPICS = [
+  "Custom list request",
+  "Sample CSV question",
+  "Billing / Receipt",
+  "Bulk / Enterprise pack",
+] as const;
+
 function ContactPage() {
   const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [subject, setSubject] = useState("");
+  const [messageLength, setMessageLength] = useState(0);
 
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const formData = new FormData(event.currentTarget);
+    if (busy) return;
+    const formEl = event.currentTarget;
+    const formData = new FormData(formEl);
     const name = String(formData.get("name") ?? "").trim();
     const email = String(formData.get("email") ?? "").trim();
-    const subject = String(formData.get("subject") ?? "").trim();
+    const trimmedSubject = subject.trim();
     const message = String(formData.get("message") ?? "").trim();
-    const body = `Name: ${name}\nEmail: ${email}\n\n${message}`;
-    window.location.href = `mailto:hello@leadmarket.in?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-    setNotice("Your email app should open with your message ready to send.");
+
+    setError("");
+    setNotice("");
+    setBusy(true);
+    try {
+      const response = await fetch("/api/contact", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, email, subject: trimmedSubject, message }),
+      });
+      const result = (await response.json()) as { message?: string; error?: string };
+      if (!response.ok) {
+        throw new Error(result.error || "Could not send your message. Please try again.");
+      }
+      setNotice(result.message || "Message sent! Our team will get back to you shortly.");
+      formEl.reset();
+      setSubject("");
+      setMessageLength(0);
+    } catch (submitError) {
+      setError(
+        submitError instanceof Error
+          ? submitError.message
+          : "Could not send your message. Please try again.",
+      );
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
-    <section className="lm-contact section-pad">
-      <div className="lm-contact-heading">
-        <span className="lm-kicker">CONTACT LEADMARKET</span>
-        <h1>How can we help?</h1>
-        <p>
-          Questions about a database, your account, or an order? Send our team a message and we’ll
-          get back to you.
-        </p>
-      </div>
-      <div className="lm-contact-layout">
-        <aside className="lm-contact-card">
-          <span className="lm-contact-icon">
-            <Mail size={21} />
+    <section className="lm-contact-hero">
+      <div className="lm-contact-hero-inner">
+        <div className="lm-contact-hero-copy">
+          <span className="lm-eyebrow">
+            <Sparkles size={14} /> Contact LeadMarket
           </span>
-          <h2>Talk to our team</h2>
-          <p>For catalog, account, and order questions, email us directly.</p>
-          <a href="mailto:hello@leadmarket.in">hello@leadmarket.in</a>
-          <p className="lm-contact-privacy">
-            Never send your password or full payment details by email.
+          <h1>
+            Let&apos;s find the right{" "}
+            <span className="lm-contact-highlight">data for you.</span>
+          </h1>
+          <p>
+            Have a question about a database, custom industry filters, sample previews, or an order
+            receipt? Send a message and our team will reply quickly.
           </p>
-        </aside>
-        <form className="lm-contact-form" onSubmit={submit}>
-          <div className="lm-contact-form-heading">
-            <h2>Send us a message</h2>
-            <p>
-              Your message will be prepared in your email app; it is not stored on this website.
-            </p>
+
+          <div className="lm-contact-hero-points">
+            <div>
+              <span className="lm-contact-point-icon">
+                <Mail size={16} />
+              </span>
+              <span>
+                <strong>hello@leadmarket.in</strong>
+                <small>Direct support inbox</small>
+              </span>
+            </div>
+            <div>
+              <span className="lm-contact-point-icon">
+                <BadgeCheck size={16} />
+              </span>
+              <span>
+                <strong>2–4 business hours</strong>
+                <small>Mon–Sat · 10 AM – 7 PM IST</small>
+              </span>
+            </div>
+            <div>
+              <span className="lm-contact-point-icon">
+                <ShieldCheck size={16} />
+              </span>
+              <span>
+                <strong>Private &amp; secure</strong>
+                <small>Never send passwords or full card details</small>
+              </span>
+            </div>
           </div>
-          <div className="lm-contact-fields">
-            <label>
-              Your name
-              <Input name="name" autoComplete="name" required maxLength={120} />
-            </label>
-            <label>
-              Email address
-              <Input name="email" type="email" autoComplete="email" required maxLength={254} />
-            </label>
-          </div>
-          <label>
-            Subject
-            <Input name="subject" required maxLength={120} />
-          </label>
-          <label>
-            Message
-            <textarea name="message" rows={6} required maxLength={5000} />
-          </label>
-          {notice && (
-            <p className="lm-form-success" role="status">
-              {notice} If it doesn’t open, email{" "}
-              <a href="mailto:hello@leadmarket.in">hello@leadmarket.in</a>.
-            </p>
+        </div>
+
+        <div className="lm-contact-glass-card">
+          {notice ? (
+            <div className="lm-contact-v2-success" role="status">
+              <span className="lm-contact-v2-success-icon">
+                <Check size={28} strokeWidth={2.6} />
+              </span>
+              <h2>Message received!</h2>
+              <p>{notice}</p>
+              <Button
+                type="button"
+                className="lm-primary-button lm-contact-bento-submit"
+                onClick={() => setNotice("")}
+              >
+                Send another message
+              </Button>
+            </div>
+          ) : (
+            <form className="lm-contact-v2-form" onSubmit={(event) => void submit(event)}>
+              <div className="lm-contact-glass-head">
+                <span className="lm-kicker">SEND A MESSAGE</span>
+                <h2>Tell us how we can help</h2>
+              </div>
+
+              <div className="lm-contact-v2-topics" role="group" aria-label="Quick topics">
+                {CONTACT_TOPICS.map((topic) => (
+                  <button
+                    key={topic}
+                    type="button"
+                    className={`lm-contact-topic-chip${subject === topic ? " active" : ""}`}
+                    onClick={() => setSubject(topic)}
+                  >
+                    {topic}
+                  </button>
+                ))}
+              </div>
+
+              <div className="lm-contact-v2-row">
+                <label className="lm-contact-v2-field">
+                  <span>
+                    Your name <em>*</em>
+                  </span>
+                  <div className="lm-input-icon-wrap">
+                    <User size={16} />
+                    <Input
+                      name="name"
+                      autoComplete="name"
+                      placeholder="Rohan Mehta"
+                      required
+                      maxLength={120}
+                    />
+                  </div>
+                </label>
+
+                <label className="lm-contact-v2-field">
+                  <span>
+                    Work email <em>*</em>
+                  </span>
+                  <div className="lm-input-icon-wrap">
+                    <Mail size={16} />
+                    <Input
+                      name="email"
+                      type="email"
+                      autoComplete="email"
+                      placeholder="you@company.com"
+                      required
+                      maxLength={254}
+                    />
+                  </div>
+                </label>
+              </div>
+
+              <label className="lm-contact-v2-field">
+                <span>
+                  Subject <em>*</em>
+                </span>
+                <div className="lm-input-icon-wrap">
+                  <MessageSquare size={16} />
+                  <Input
+                    name="subject"
+                    placeholder="What can we help you with?"
+                    required
+                    maxLength={140}
+                    value={subject}
+                    onChange={(event) => setSubject(event.target.value)}
+                  />
+                </div>
+              </label>
+
+              <label className="lm-contact-v2-field">
+                <span className="lm-contact-v2-label-split">
+                  <span>
+                    Message <em>*</em>
+                  </span>
+                  <small>{messageLength}/5000</small>
+                </span>
+                <textarea
+                  name="message"
+                  rows={4}
+                  placeholder="Share the industry, city, lead count, or order details…"
+                  required
+                  maxLength={5000}
+                  onChange={(event) => setMessageLength(event.target.value.length)}
+                />
+              </label>
+
+              {error && (
+                <p className="lm-form-error" role="alert">
+                  {error}
+                </p>
+              )}
+
+              <Button
+                className="lm-primary-button lm-contact-hero-submit"
+                type="submit"
+                disabled={busy}
+              >
+                {busy ? <LoaderCircle className="lm-spinner" size={16} /> : null}
+                {busy ? "Sending message…" : "Send message"} {!busy && <ArrowRight size={16} />}
+              </Button>
+            </form>
           )}
-          <Button className="lm-primary-button" type="submit">
-            Open email app <ArrowRight size={16} />
-          </Button>
-        </form>
+        </div>
       </div>
     </section>
   );
@@ -2058,6 +2618,20 @@ function AccountDialog({
   const [downloadMessage, setDownloadMessage] = useState("");
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileMessage, setProfileMessage] = useState("");
+  const [profileIsError, setProfileIsError] = useState(false);
+
+  const displayName = String(
+    session?.user.user_metadata["full_name"] || session?.user.email?.split("@")[0] || "Account",
+  ).trim();
+  const initials = displayName
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() ?? "")
+    .join("") || "LM";
+  const paidOrdersCount = orders.filter(
+    (order) => order.payment_mode !== "demo" && order.payment_status === "paid",
+  ).length;
 
   useEffect(() => {
     if (!open || !session) return;
@@ -2089,6 +2663,7 @@ function AccountDialog({
     event.preventDefault();
     setSavingProfile(true);
     setProfileMessage("");
+    setProfileIsError(false);
     const form = new FormData(event.currentTarget);
     try {
       const response = await fetch("/api/auth/session", {
@@ -2105,8 +2680,10 @@ function AccountDialog({
         throw new Error(result.error || "Your profile could not be updated.");
       }
       onProfileUpdated(result.user);
+      setProfileIsError(false);
       setProfileMessage("Your account profile was updated.");
     } catch (error) {
+      setProfileIsError(true);
       setProfileMessage(getErrorMessage(error));
     } finally {
       setSavingProfile(false);
@@ -2139,13 +2716,39 @@ function AccountDialog({
   return (
     <Dialog open={open} onOpenChange={(value) => !value && onClose()}>
       <DialogContent className="lm-dialog lm-account-dialog">
-        <DialogHeader className="lm-dialog-heading">
-          <span className="lm-kicker">YOUR ACCOUNT</span>
-          <DialogTitle>{session ? "Account & orders" : "Your account"}</DialogTitle>
-          <DialogDescription>
-            {session?.user.email ?? "Sign in to view your account."}
-          </DialogDescription>
-        </DialogHeader>
+        {session ? (
+          <div className="lm-account-hero">
+            <div className="lm-account-hero-left">
+              <div className="lm-account-avatar" aria-hidden="true">
+                {initials}
+              </div>
+              <div className="lm-account-hero-copy">
+                <span className="lm-account-kicker">YOUR ACCOUNT</span>
+                <DialogTitle className="lm-account-hero-title">Account &amp; orders</DialogTitle>
+                <DialogDescription className="lm-account-hero-email">
+                  {session.user.email}
+                </DialogDescription>
+              </div>
+            </div>
+            <div className="lm-account-hero-stats">
+              <div>
+                <strong>{orders.length}</strong>
+                <small>Orders</small>
+              </div>
+              <div>
+                <strong>{paidOrdersCount}</strong>
+                <small>Paid</small>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <DialogHeader className="lm-dialog-heading lm-account-locked-head">
+            <span className="lm-kicker">YOUR ACCOUNT</span>
+            <DialogTitle>Your account</DialogTitle>
+            <DialogDescription>Sign in to view your account.</DialogDescription>
+          </DialogHeader>
+        )}
+
         {!session ? (
           <div className="lm-state lm-account-locked">
             <LockKeyhole size={24} />
@@ -2156,108 +2759,168 @@ function AccountDialog({
             </Button>
           </div>
         ) : (
-          <div className="lm-account-content">
-            <section className="lm-account-section">
-              <h3>Profile</h3>
-              <form
-                className="lm-form lm-profile-form"
-                onSubmit={(event) => void saveProfile(event)}
-              >
-                <label>
-                  Full name
-                  <Input
-                    name="fullName"
-                    autoComplete="name"
-                    maxLength={120}
-                    defaultValue={String(session.user.user_metadata["full_name"] ?? "")}
-                  />
-                </label>
-                <label>
-                  Company
-                  <Input
-                    name="company"
-                    autoComplete="organization"
-                    maxLength={160}
-                    defaultValue={String(session.user.user_metadata["company_name"] ?? "")}
-                  />
-                </label>
-                {profileMessage && (
-                  <p className="lm-form-success" role="status">
-                    {profileMessage}
+          <div className="lm-account-body">
+            <div className="lm-account-content">
+              <section className="lm-account-section">
+                <div className="lm-account-section-head">
+                  <h3>Profile details</h3>
+                  <small className="lm-account-section-hint">Shown on receipts &amp; reviews</small>
+                </div>
+                <form
+                  className="lm-form lm-profile-form"
+                  onSubmit={(event) => void saveProfile(event)}
+                >
+                  <label className="lm-account-field">
+                    <span>Full name</span>
+                    <div className="lm-account-input-wrap">
+                      <User size={15} aria-hidden="true" />
+                      <Input
+                        name="fullName"
+                        autoComplete="name"
+                        maxLength={120}
+                        placeholder="Your full name"
+                        defaultValue={String(session.user.user_metadata["full_name"] ?? "")}
+                      />
+                    </div>
+                  </label>
+                  <label className="lm-account-field">
+                    <span>Company</span>
+                    <div className="lm-account-input-wrap">
+                      <Building2 size={15} aria-hidden="true" />
+                      <Input
+                        name="company"
+                        autoComplete="organization"
+                        maxLength={160}
+                        placeholder="Company name"
+                        defaultValue={String(session.user.user_metadata["company_name"] ?? "")}
+                      />
+                    </div>
+                  </label>
+                  {profileMessage && (
+                    <p
+                      className={profileIsError ? "lm-form-error" : "lm-form-success"}
+                      role="status"
+                    >
+                      {profileMessage}
+                    </p>
+                  )}
+                  <div className="lm-profile-actions">
+                    <Button
+                      className="lm-primary-button lm-account-save-btn"
+                      type="submit"
+                      disabled={savingProfile}
+                    >
+                      {savingProfile ? (
+                        <>
+                          <LoaderCircle className="lm-spinner" size={14} /> Saving…
+                        </>
+                      ) : (
+                        <>
+                          <Check size={14} /> Save profile
+                        </>
+                      )}
+                    </Button>
+                  </div>
+                </form>
+              </section>
+
+              <section className="lm-account-section">
+                <div className="lm-account-section-head">
+                  <h3>My orders &amp; databases</h3>
+                  <span className="lm-account-count-pill">{orders.length}</span>
+                </div>
+                <p className="lm-muted">
+                  Existing orders are listed below. For CRM notes, receipts, reviews, and wallet
+                  purchases, open your full dashboard.
+                </p>
+                {ordersLoading && (
+                  <p className="lm-inline-loading">
+                    <LoaderCircle className="lm-spinner" size={16} /> Loading your orders…
                   </p>
                 )}
-                <Button variant="outline" type="submit" disabled={savingProfile}>
-                  {savingProfile ? "Saving…" : "Save profile"}
-                </Button>
-              </form>
-            </section>
-            <section className="lm-account-section">
-              <div className="lm-account-section-head">
-                <h3>My orders &amp; databases</h3>
-                <span>{orders.length}</span>
-              </div>
-              <p className="lm-muted">
-                Existing orders are listed here. New wallet purchases, downloads, and follow-ups are
-                available in your customer dashboard.
-              </p>
-              {ordersLoading && (
-                <p className="lm-inline-loading">
-                  <LoaderCircle className="lm-spinner" size={16} /> Loading your orders…
-                </p>
-              )}
-              {ordersError && (
-                <p className="lm-form-error" role="alert">
-                  Could not load orders: {ordersError}
-                </p>
-              )}
-              {orders.length ? (
-                <div className="lm-order-list">
-                  {!ordersLoading &&
-                    !ordersError &&
-                    orders.map((order) => (
-                      <article className="lm-order-row" key={order.id}>
-                        <span className="lm-order-icon">
-                          <FileSpreadsheet size={18} />
-                        </span>
-                        <span className="lm-order-info">
-                          <strong>{order.product?.name ?? "Business database"}</strong>
-                          <small>
-                            {new Date(order.created_at).toLocaleDateString("en-IN")} ·{" "}
-                            {money(order.amount)}
-                          </small>
-                        </span>
-                        <span
-                          className={`lm-order-status${order.payment_mode === "demo" ? " lm-status-demo" : ""}`}
-                        >
-                          {order.payment_mode === "demo" ? "Demo · not paid" : order.payment_status}
-                        </span>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => void downloadPurchasedDatabase(order)}
-                          disabled={order.payment_mode === "demo"}
-                        >
-                          Download
-                        </Button>
-                      </article>
-                    ))}
-                </div>
-              ) : (
-                !ordersLoading && (
-                  <div className="lm-empty-orders">
-                    No existing orders found. Completed wallet purchases appear in your dashboard.
+                {ordersError && (
+                  <p className="lm-form-error" role="alert">
+                    Could not load orders: {ordersError}
+                  </p>
+                )}
+                {orders.length ? (
+                  <div className="lm-order-list">
+                    {!ordersLoading &&
+                      !ordersError &&
+                      orders.map((order) => {
+                        const isDemo = order.payment_mode === "demo";
+                        const isPaid = !isDemo && order.payment_status === "paid";
+                        const statusClass = isDemo
+                          ? "lm-status-demo"
+                          : isPaid
+                            ? "lm-status-paid"
+                            : "lm-status-pending";
+                        return (
+                          <article className="lm-order-row" key={order.id}>
+                            <span
+                              className={`lm-order-icon${isPaid ? " is-paid" : " is-pending"}`}
+                            >
+                              <FileSpreadsheet size={18} />
+                            </span>
+                            <span className="lm-order-info">
+                              <strong title={order.product?.name ?? "Business database"}>
+                                {order.product?.name ?? "Business database"}
+                              </strong>
+                              <small>
+                                {new Date(order.created_at).toLocaleDateString("en-IN", {
+                                  day: "2-digit",
+                                  month: "short",
+                                  year: "numeric",
+                                })}{" "}
+                                · {money(order.amount)}
+                              </small>
+                            </span>
+                            <span className={`lm-order-status ${statusClass}`}>
+                              {isDemo ? "Demo" : order.payment_status}
+                            </span>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className={`lm-order-download-btn${isPaid ? " is-ready" : ""}`}
+                              onClick={() => void downloadPurchasedDatabase(order)}
+                              disabled={isDemo || !isPaid}
+                            >
+                              <Download size={13} />
+                              {isPaid ? "Download" : "Locked"}
+                            </Button>
+                          </article>
+                        );
+                      })}
                   </div>
-                )
-              )}
-              {downloadMessage && (
-                <p className="lm-form-error" role="status">
-                  {downloadMessage}
-                </p>
-              )}
-            </section>
-            <Button className="lm-signout" variant="outline" onClick={() => void onSignOut()}>
-              <LogOut size={15} /> Sign out
-            </Button>
+                ) : (
+                  !ordersLoading && (
+                    <div className="lm-empty-orders">
+                      No existing orders found. Completed purchases appear here and in your
+                      dashboard.
+                    </div>
+                  )
+                )}
+                {downloadMessage && (
+                  <p className="lm-form-error" role="status">
+                    {downloadMessage}
+                  </p>
+                )}
+              </section>
+            </div>
+
+            <footer className="lm-account-footer">
+              <Button className="lm-signout" variant="outline" onClick={() => void onSignOut()}>
+                <LogOut size={14} /> Sign out
+              </Button>
+              <Link
+                href="/dashboard"
+                className="lm-account-dashboard-link"
+                onClick={onClose}
+              >
+                <LayoutDashboard size={14} /> Open dashboard
+                <ArrowRight size={14} />
+              </Link>
+            </footer>
           </div>
         )}
       </DialogContent>
@@ -2271,22 +2934,76 @@ function CheckoutDialog({
   error,
   alreadyPurchased,
   busy,
+  isAdmin = false,
+  hasBuyerSession = false,
   onClose,
   onComplete,
+  onPayWithRazorpay,
+  onSample,
 }: {
   product: Product | null;
   walletBalancePaise: number | null;
   error: string;
   alreadyPurchased: boolean;
   busy: boolean;
+  isAdmin?: boolean;
+  hasBuyerSession?: boolean;
   onClose: () => void;
   onComplete: () => void;
+  onPayWithRazorpay: () => void;
+  onSample?: () => void;
 }) {
   const pricePaise = product ? Math.round(product.selling_price * 100) : 0;
+  const adminDirectMode = isAdmin && !hasBuyerSession;
   return (
     <Dialog open={Boolean(product)} onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="lm-dialog lm-checkout-dialog">
-        {product && (
+        {product && adminDirectMode ? (
+          <>
+            <DialogHeader className="lm-dialog-heading">
+              <span className="lm-kicker">ADMIN ACCESS</span>
+              <DialogTitle>{product.name}</DialogTitle>
+              <DialogDescription>
+                Signed in as administrator — no customer login or checkout required.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="lm-checkout-summary">
+              <span>Listing price</span>
+              <strong>{money(product.selling_price)}</strong>
+            </div>
+            <div className="lm-checkout-actions">
+              {product.database_available && (
+                <Button
+                  className="lm-primary-button lm-full-button"
+                  onClick={() => {
+                    window.location.assign(
+                      `/api/admin/product-files/download?productId=${encodeURIComponent(product.id)}`,
+                    );
+                  }}
+                >
+                  <Download size={16} />
+                  Download full database
+                </Button>
+              )}
+              {product.sample_enabled && onSample && (
+                <Button variant="outline" className="lm-full-button" onClick={onSample}>
+                  <ArrowDownToLine size={16} />
+                  Download sample CSV
+                </Button>
+              )}
+              <Button variant="outline" className="lm-full-button" asChild>
+                <Link href="/admin" onClick={onClose}>
+                  <ShieldCheck size={16} />
+                  Manage in Admin workspace
+                </Link>
+              </Button>
+              <Button variant="ghost" className="lm-full-button" onClick={onClose}>
+                Close
+              </Button>
+            </div>
+          </>
+        ) : (
+          product && (
           <>
             <DialogHeader className="lm-dialog-heading">
               <span className="lm-kicker">SECURE CHECKOUT</span>
@@ -2300,10 +3017,10 @@ function CheckoutDialog({
                 <LockKeyhole size={21} />
               </span>
               <div>
-                <strong>Pay using your approved wallet balance.</strong>
+                <strong>Pay the exact listing price directly with Razorpay.</strong>
                 <p>
-                  Wallet funds are only available after Razorpay verification and administrator
-                  approval. The purchase and wallet debit are recorded together.
+                  Checkout charges exactly {money(product.selling_price)} (verified server-side) and
+                  unlocks instant download access in your dashboard right after payment.
                 </p>
               </div>
             </div>
@@ -2316,7 +3033,7 @@ function CheckoutDialog({
               <strong>
                 {walletBalancePaise === null ? "Unavailable" : moneyPaise(walletBalancePaise)}
               </strong>
-              <span>Required for this checkout</span>
+              <span>Amount to pay</span>
               <strong>{money(product.selling_price)}</strong>
             </div>
             {alreadyPurchased && (
@@ -2329,15 +3046,20 @@ function CheckoutDialog({
                 {error}
               </p>
             )}
-            {walletBalancePaise !== null && walletBalancePaise < pricePaise && (
-              <p className="lm-dashboard-muted">
-                Add funds from your dashboard. New top-ups require administrator approval before
-                they can be spent.
-              </p>
-            )}
             <div className="lm-checkout-actions">
               <Button
                 className="lm-primary-button lm-full-button"
+                onClick={onPayWithRazorpay}
+                disabled={alreadyPurchased || busy || pricePaise <= 0}
+              >
+                <CreditCard size={16} />
+                {busy
+                  ? "Processing…"
+                  : `Pay ${money(product.selling_price)} with Razorpay`}
+              </Button>
+              <Button
+                variant="outline"
+                className="lm-full-button"
                 onClick={onComplete}
                 disabled={
                   alreadyPurchased ||
@@ -2346,13 +3068,14 @@ function CheckoutDialog({
                   busy
                 }
               >
-                {busy ? "Processing…" : "Pay from wallet"}
+                Pay from wallet
               </Button>
               <Button variant="ghost" className="lm-full-button" onClick={onClose}>
                 Cancel
               </Button>
             </div>
           </>
+          )
         )}
       </DialogContent>
     </Dialog>
@@ -2372,7 +3095,15 @@ type AdminProductForm = {
   sampleEnabled: boolean;
 };
 
-type AdminTab = "overview" | "products" | "categories" | "customers" | "orders";
+type AdminTab =
+  | "overview"
+  | "upload"
+  | "products"
+  | "categories"
+  | "customers"
+  | "orders"
+  | "sample-requests"
+  | "messages";
 
 type ManagedFile = {
   path: string;
@@ -2502,6 +3233,17 @@ function AdminDialog({
   const [orders, setOrders] = useState<Order[]>([]);
   const [ordersError, setOrdersError] = useState("");
   const [ordersLoading, setOrdersLoading] = useState(false);
+  const [adminSummary, setAdminSummary] = useState<{
+    customers: number | null;
+    newSampleRequests: number;
+    unreadMessages: number;
+    pendingTopups: number;
+  }>({
+    customers: null,
+    newSampleRequests: 0,
+    unreadMessages: 0,
+    pendingTopups: 0,
+  });
   const [newCategory, setNewCategory] = useState("");
   const [categoryBusy, setCategoryBusy] = useState(false);
   const [categoryError, setCategoryError] = useState("");
@@ -2529,6 +3271,19 @@ function AdminDialog({
         if (active) setOrdersError(getErrorMessage(error));
       } finally {
         if (active) setOrdersLoading(false);
+      }
+    })();
+    void (async () => {
+      try {
+        const summary = await adminRequest<{
+          customers: number;
+          newSampleRequests: number;
+          unreadMessages: number;
+          pendingTopups: number;
+        }>("/api/admin/summary");
+        if (active) setAdminSummary(summary);
+      } catch {
+        // Leave default summary counts if unavailable
       }
     })();
     return () => {
@@ -2562,7 +3317,7 @@ function AdminDialog({
           (!dateFrom || orderDate >= dateFrom) && (!dateTo || orderDate <= dateTo);
         const matchesSearch =
           !search ||
-          `${order.id} ${order.user_id} ${order.product?.name ?? ""} ${order.payment_status}`
+          `${order.id} ${order.user_id} ${order.customer?.fullName ?? ""} ${order.customer?.email ?? ""} ${order.product?.name ?? ""} ${order.payment_status}`
             .toLowerCase()
             .includes(search);
         return matchesDate && matchesSearch;
@@ -2899,6 +3654,8 @@ function AdminDialog({
     const rows = [
       [
         "Order ID",
+        "Customer Name",
+        "Customer Email",
         "Customer ID",
         "Product",
         "Date",
@@ -2908,6 +3665,8 @@ function AdminDialog({
       ],
       ...filteredOrders.map((order) => [
         order.id,
+        order.customer?.fullName ?? "",
+        order.customer?.email ?? "",
         order.user_id,
         order.product?.name ?? "Business database",
         order.created_at,
@@ -2938,13 +3697,16 @@ function AdminDialog({
           <aside className="lm-admin-sidebar" aria-label="Admin sections">
             {(
               [
-                ["overview", "Overview", Layers3],
-                ["products", "Products", Database],
-                ["categories", "Categories", BriefcaseBusiness],
-                ["customers", "Customers", UsersRound],
-                ["orders", "Orders & reports", FileSpreadsheet],
+                ["overview", "Overview", Layers3, 0],
+                ["upload", "Upload data", Upload, 0],
+                ["products", "Products", Database, 0],
+                ["categories", "Categories", BriefcaseBusiness, 0],
+                ["customers", "Customers", UsersRound, 0],
+                ["sample-requests", "Sample requests", FileSpreadsheet, adminSummary.newSampleRequests],
+                ["messages", "Messages", MessageSquare, adminSummary.unreadMessages],
+                ["orders", "Orders & reports", CreditCard, 0],
               ] as const
-            ).map(([item, label, Icon]) => (
+            ).map(([item, label, Icon, badgeCount]) => (
               <button
                 type="button"
                 key={item}
@@ -2958,12 +3720,16 @@ function AdminDialog({
                 }}
               >
                 <Icon size={16} />
-                {label}
+                <span>{label}</span>
+                {badgeCount > 0 && <span className="lm-admin-nav-badge">{badgeCount}</span>}
               </button>
             ))}
             <Link className="lm-admin-approval-link" href="/admin/wallet-topups">
               <CreditCard size={16} />
-              Wallet approvals
+              <span>Wallet approvals</span>
+              {adminSummary.pendingTopups > 0 && (
+                <span className="lm-admin-nav-badge">{adminSummary.pendingTopups}</span>
+              )}
             </Link>
             <div className="lm-admin-sidebar-note">
               <LockKeyhole size={15} />
@@ -3020,8 +3786,15 @@ function AdminDialog({
                   />
                   <StatCard
                     label="Total customers"
-                    value="Unavailable"
-                    detail="Admin profile access not configured"
+                    value={adminSummary.customers === null ? "…" : adminSummary.customers}
+                  />
+                  <StatCard
+                    label="New sample requests"
+                    value={adminSummary.newSampleRequests}
+                  />
+                  <StatCard
+                    label="Unread messages"
+                    value={adminSummary.unreadMessages}
                   />
                   <StatCard
                     label="Total orders"
@@ -3063,10 +3836,17 @@ function AdminDialog({
                             <span>
                               <strong>{order.product?.name ?? "Business database"}</strong>
                               <small>
+                                {order.customer?.fullName || order.customer?.email || order.user_id.slice(0, 8)} ·{" "}
                                 {new Date(order.created_at).toLocaleDateString("en-IN")}
                               </small>
                             </span>
-                            <span className="lm-order-status lm-status-demo">
+                            <span
+                              className={`lm-order-status ${
+                                order.payment_status === "paid"
+                                  ? "lm-status-paid"
+                                  : "lm-status-demo"
+                              }`}
+                            >
                               {order.payment_mode === "demo"
                                 ? "Demo · not paid"
                                 : order.payment_status}
@@ -3519,30 +4299,31 @@ function AdminDialog({
               </section>
             )}
             {tab === "customers" && (
-              <section className="lm-admin-section">
-                <h3>Customer management</h3>
-                <div className="lm-admin-capability-notice">
-                  <LockKeyhole size={21} />
-                  <div>
-                    <strong>
-                      Customer directory is not available in the current database policies.
-                    </strong>
-                    <p>
-                      The current profiles table has no administrator read policy and contains no
-                      phone or account-disable fields. Customer names and emails are intentionally
-                      not queried or exposed here. Update the profile policies and fields through
-                      Lovable before enabling customer management.
-                    </p>
-                  </div>
-                </div>
-              </section>
+              <AdminCustomers
+                onCountChange={(count) =>
+                  setAdminSummary((current) =>
+                    current.customers === count ? current : { ...current, customers: count },
+                  )
+                }
+              />
+            )}
+            {tab === "messages" && (
+              <AdminContactMessages
+                onUnreadChange={(count) =>
+                  setAdminSummary((current) =>
+                    current.unreadMessages === count
+                      ? current
+                      : { ...current, unreadMessages: count },
+                  )
+                }
+              />
             )}
             {tab === "orders" && (
               <section className="lm-admin-section">
                 <div className="lm-admin-order-notice">
                   <CircleHelp size={17} />
-                  Demo-mode orders are never counted as successful payments. Status and transaction
-                  references are read-only because no verified payment integration exists.
+                  Verified Razorpay payments are recorded automatically and included in revenue
+                  totals. Demo-mode orders are never counted as paid.
                 </div>
                 <div className="lm-admin-order-toolbar">
                   <label className="lm-admin-search">
@@ -3550,7 +4331,7 @@ function AdminDialog({
                     <span className="sr-only">Search orders</span>
                     <Input
                       value={orderSearch}
-                      placeholder="Search order, customer ID, or product"
+                      placeholder="Search order, customer name, email, or product"
                       onChange={(event) => setOrderSearch(event.target.value)}
                     />
                   </label>
@@ -3616,13 +4397,30 @@ function AdminDialog({
                         {filteredOrders.map((order) => (
                           <tr key={order.id}>
                             <td title={order.id}>{order.id.slice(0, 8)}</td>
-                            <td title={order.user_id}>{order.user_id.slice(0, 8)}</td>
+                            <td title={order.user_id}>
+                              <strong>
+                                {order.customer?.fullName ||
+                                  order.customer?.email ||
+                                  order.user_id.slice(0, 8)}
+                              </strong>
+                              {order.customer?.fullName && order.customer?.email && (
+                                <div className="lm-muted" style={{ fontSize: "11.5px" }}>
+                                  {order.customer.email}
+                                </div>
+                              )}
+                            </td>
                             <td>{order.product?.name ?? "Business database"}</td>
                             <td>{new Date(order.created_at).toLocaleDateString("en-IN")}</td>
                             <td>{money(order.amount)}</td>
                             <td>{order.payment_mode === "demo" ? "Demo" : order.payment_mode}</td>
                             <td>
-                              <span className="lm-order-status lm-status-demo">
+                              <span
+                                className={`lm-order-status ${
+                                  order.payment_status === "paid"
+                                    ? "lm-status-paid"
+                                    : "lm-status-demo"
+                                }`}
+                              >
                                 {order.payment_mode === "demo"
                                   ? "Demo · not paid"
                                   : order.payment_status}
@@ -3642,6 +4440,10 @@ function AdminDialog({
                 )}
               </section>
             )}
+            {tab === "upload" && (
+              <AdminFileUpload categories={categories} onUploaded={onCatalogChange} />
+            )}
+            {tab === "sample-requests" && <AdminSampleRequests />}
           </div>
         </div>
       </DialogContent>

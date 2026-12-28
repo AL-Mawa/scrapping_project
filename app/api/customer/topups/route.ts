@@ -4,9 +4,11 @@ import { NextResponse } from "next/server";
 import { ApiError, apiErrorResponse, getAuthenticatedUser } from "@/lib/server/auth";
 import {
   captureRazorpayPayment,
+  createDummyPaymentPayload,
   createRazorpayOrder,
   getRazorpayKeyId,
   getRazorpayPayment,
+  isRazorpayDummyMode,
   verifyRazorpaySignature,
 } from "@/lib/server/razorpay";
 import {
@@ -61,6 +63,7 @@ export async function POST(request: Request) {
       if (saved.matchedCount !== 1) {
         throw new ApiError("Razorpay order could not be linked to the top-up record.", 500);
       }
+      const dummyMode = isRazorpayDummyMode();
       return NextResponse.json({
         topupId,
         orderId: order.id,
@@ -68,6 +71,9 @@ export async function POST(request: Request) {
         amountPaise,
         currency: "INR",
         email: user.email ?? "",
+        ...(dummyMode
+          ? { dummyMode: true, dummyPayment: createDummyPaymentPayload(order.id) }
+          : {}),
       });
     } catch (error) {
       await db
@@ -110,7 +116,10 @@ export async function PATCH(request: Request) {
       throw new ApiError("Razorpay payment signature verification failed.", 400);
     }
 
-    let payment = await getRazorpayPayment(paymentId);
+    let payment = await getRazorpayPayment(paymentId, {
+      orderId,
+      amountPaise: Number(topup["amountPaise"]),
+    });
     if (
       payment.order_id !== orderId ||
       payment.amount !== topup["amountPaise"] ||
